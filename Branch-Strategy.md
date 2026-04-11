@@ -3,11 +3,9 @@
 ## 分支结构
 
 ```
-master ──────────────────────────────→  【生产环境】monolith-client.pages.dev
+main ────────────────────────────────────────→  【生产环境】monolith-client.pages.dev
   ↑ 合并（PR）
-main ────────────────────────────────→  【预览线】main.monolith-client.pages.dev
-  ↑ 合并（PR）
-dev ─────────────────────────────────→  【开发预览】dev.monolith-client.pages.dev
+dev ────────────────────────────────────────→  【开发预览】dev.monolith-client.pages.dev
   ↑ 日常开发 & 功能开发
 ```
 
@@ -26,12 +24,12 @@ git checkout dev
 git add .
 git commit -m "feat: 新功能描述"
 
-# 4. 推送到远程（git push.default=current，自动推到 origin/dev）
+# 4. 推送到远程开发分支
 git push
 
 # 5. 测试预览：https://dev.monolith-client.pages.dev
 
-# 6. 测试通过后，在 GitHub 发起 PR：dev → master
+# 6. 测试通过后，在 GitHub 发起 PR：dev → main
 # 合并后生产自动更新
 ```
 
@@ -39,12 +37,12 @@ git push
 
 ## 分支保护规则
 
-`master` 分支已开启以下保护：
+`main` 分支已开启以下保护：
 
 | 规则 | 状态 |
 |------|------|
 | 禁止强制推送（`git push -f`） | ✅ 开启 |
-| 禁止直接删除 master 分支 | ✅ 开启 |
+| 禁止直接删除 main 分支 | ✅ 开启 |
 | 修改须通过 PR 合并 | ✅ 开启 |
 | 旧 Review 自动失效 | ✅ 开启 |
 
@@ -70,8 +68,8 @@ git push
 ## 紧急修复流程（Hotfix）
 
 ```bash
-# 从 master 创建 hotfix 分支
-git checkout master
+# 从 main 创建 hotfix 分支
+git checkout main
 git pull
 git checkout -b hotfix/fix-critical-bug
 
@@ -80,7 +78,7 @@ git commit -m "fix(security): 修复描述"
 
 # 部署到生产修复
 cd client && npm run build
-npx wrangler pages deploy dist --project-name monolith-client --branch=master
+npx wrangler pages deploy dist --project-name monolith-client --branch=main
 
 # 然后合并回 dev（保持同步）
 git checkout dev
