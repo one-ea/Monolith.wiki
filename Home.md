@@ -19,3 +19,4 @@
 | [📡 API 参考](API-Reference) | REST API 端点文档 |
 | [🔐 安全设计](Security) | 认证机制与安全实践 |
 | [🔀 分支策略](Branch-Strategy) | Git 工作流与 Commit 规范 |
+| [🤖 MCP 绿洲](MCP-Integration) | AI 助手(MCP)服务器说明与接入 |
