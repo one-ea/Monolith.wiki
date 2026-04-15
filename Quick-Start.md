@@ -55,14 +55,16 @@ STORAGE_PROVIDER=r2
 
 > ⚠️ **安全注意**：`.dev.vars` 已被 `.gitignore` 忽略，请勿提交到 Git。
 
-### 前端环境变量（可选）
+### 前端环境变量（本地开发可选，生产部署不要依赖它）
 
-在 `client/` 目录下创建 `.env.local` 文件（本地开发时不需要，因为 Vite 代理已配置）：
+在 `client/` 目录下创建 `.env.local` 文件（本地开发时通常不需要，因为 Vite 代理已配置）：
 
 ```bash
-# 仅生产构建时需要，指向 Workers 的部署 URL
+# 仅用于本地直连某个远程 Worker 的特殊场景
 VITE_API_URL=https://your-worker.your-domain.workers.dev
 ```
+
+> 生产环境真正生效的后端地址来自 **Cloudflare Pages 的 `API_BASE`**，不是这里的 `VITE_API_URL`。如果线上部署后出现“保存文章失败 / 无法创建页面”，请优先检查 Pages 项目的 `API_BASE` 与前端重新部署，而不是修改前端源码。
 
 ---
 
