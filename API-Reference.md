@@ -1,329 +1,418 @@
 # 📡 API 参考
 
-所有 API 运行在 Cloudflare Workers 上，基础 URL 为 Workers 部署地址。
+Monolith 后端为纯 REST + JSON，全部路径以 `/api` 前缀。前端 Pages Functions 已在生产环境同源代理。
 
 ---
 
-## 公开 API（无需认证）
+## 通用约定
 
-### 文章
+### 认证
 
-#### `GET /api/posts`
-获取所有已发布文章列表（仅返回摘要信息）。
+后台路由需在请求头携带 JWT：
 
-**响应示例：**
+```http
+Authorization: Bearer <token>
+```
+
+Token 通过 `POST /api/auth/login` 获取，默认有效期 8 小时。
+
+### 内容类型
+
+```http
+Content-Type: application/json
+```
+
+文件上传使用 `multipart/form-data`。
+
+### 通用响应
+
+```typescript
+// 成功
+200/201 OK
+{ "data": ... } 或直接对象
+
+// 错误
+4xx/5xx
+{ "error": "message" }
+```
+
+### 分页
+
+```http
+GET /api/posts?page=1&pageSize=10
+```
+
+返回包含 `total` / `page` / `pageSize` 字段。
+
+---
+
+## 健康检查
+
+### `GET /api/health`
+
+公开。返回服务状态。
+
 ```json
-[
-  {
-    "id": 1,
-    "slug": "hello-world",
-    "title": "Hello World",
-    "excerpt": "我的第一篇文章",
-    "coverColor": "from-cyan-500/30 to-blue-600/30",
-    "createdAt": "2024-01-01T00:00:00.000Z",
-    "tags": ["技术", "生活"],
-    "pinned": false,
-    "publishAt": null
-  }
-]
+{ "status": "ok", "timestamp": "2026-04-25T00:00:00Z" }
 ```
 
 ---
 
-#### `GET /api/posts/:slug`
-获取单篇文章完整内容（同时异步递增浏览量）。
-
-**路径参数：**
-- `slug` - 文章 URL 标识符
-
-**响应示例：**
-```json
-{
-  "id": 1,
-  "slug": "hello-world",
-  "title": "Hello World",
-  "content": "# 正文内容\n...",
-  "excerpt": "我的第一篇文章",
-  "coverColor": "from-cyan-500/30 to-blue-600/30",
-  "published": true,
-  "listed": true,
-  "createdAt": "2024-01-01T00:00:00.000Z",
-  "updatedAt": "2024-01-01T00:00:00.000Z",
-  "viewCount": 42,
-  "pinned": false,
-  "publishAt": null,
-  "tags": ["技术"]
-}
-```
-
-**错误响应：**
-```json
-// 404
-{ "error": "文章未找到" }
-```
-
----
-
-#### `GET /api/search?q=关键词&limit=20`
-全文搜索文章。
-
-**查询参数：**
-- `q` - 搜索关键词（必填）
-- `limit` - 最大返回数量（默认 20，最大 50）
-
----
-
-#### `GET /api/tags`
-获取所有标签列表。
-
-**响应示例：**
-```json
-[
-  { "id": 1, "name": "技术" },
-  { "id": 2, "name": "生活" }
-]
-```
-
----
-
-#### `GET /api/posts/:slug/comments`
-获取指定文章的已审核评论。
-
----
-
-#### `POST /api/posts/:slug/comments`
-提交新评论（需人工审核后才显示）。
-
-**请求体：**
-```json
-{
-  "authorName": "读者昵称",
-  "authorEmail": "reader@example.com",
-  "content": "评论内容（最多 2000 字）",
-  "_hp": ""
-}
-```
-
-> 💡 `_hp` 是 Honeypot 反垃圾字段，正常用户应留空，机器人填写后请求会被静默丢弃。
-
----
-
-#### `GET /api/settings/public`
-获取站点公开配置（不含密码等敏感信息）。
-
-**响应示例：**
-```json
-{
-  "site_title": "Monolith",
-  "site_description": "A Premium Blog",
-  "footer_text": "© 2024",
-  "github_url": "https://github.com/example",
-  "twitter_url": "",
-  "email": "",
-  "rss_enabled": "true"
-}
-```
-
----
-
-#### `GET /api/pages`
-获取已发布的独立页列表（用于导航）。
-
-#### `GET /api/pages/:slug`
-获取单个已发布独立页内容。
-
----
-
-#### `GET /api/stats/traffic`
-获取站点流量概览（公开接口，无需认证，供首页侧边栏展示）。
-
-**响应示例：**
-```json
-{
-  "totalViews": 1234,
-  "chart": [
-    { "date": "2026-03-28", "count": 45 },
-    { "date": "2026-03-29", "count": 62 },
-    ...
-  ]
-}
-```
-
-> `chart` 返回最近 14 天的每日访问量数据，用于前端 SparkLine 折线图渲染。
-
----
-
-#### `GET /rss.xml`
-RSS 2.0 订阅源（最新 20 篇文章）。
-
-#### `GET /sitemap.xml`
-动态站点地图。
-
-#### `GET /robots.txt`
-爬虫规则。
-
-
----
-
-## 认证 API
+## 认证 (`/api/auth/*`)
 
 ### `POST /api/auth/login`
-管理员登录，返回 JWT Token。
 
-**请求体：**
+公开。限流 5 次/15 分钟。
+
 ```json
-{ "password": "your_admin_password" }
+// Request
+{ "password": "your-admin-password" }
+
+// Response
+{ "token": "eyJhbGciOi...", "expiresAt": "2026-04-25T08:00:00Z" }
 ```
 
-**成功响应：**
-```json
-{ "token": "eyJhbGciOiJIUzI1NiJ9..." }
-```
+### `POST /api/auth/logout`
 
-**失败响应（401）：**
-```json
-{ "error": "密码错误" }
-```
-
-> Token 有效期为 **7 天**，需存储在 `localStorage` 中（key: `monolith_token`）。
-
----
+需鉴权。撤销当前 token（加入黑名单直到过期）。
 
 ### `GET /api/auth/me`
-验证当前 Token 是否有效。
 
-**请求头：**
-```
-Authorization: Bearer <token>
-```
-
-**响应：**
-```json
-// 有效
-{ "authenticated": true, "user": "admin" }
-
-// 无效或过期
-{ "authenticated": false }
-```
+需鉴权。返回当前会话信息。
 
 ---
 
-## 管理 API（需要认证）
+## 公开 — 文章 (`/api/posts/*`)
 
-所有 `/api/admin/*` 路径均需在请求头中携带有效 JWT Token：
+### `GET /api/posts`
 
-```
-Authorization: Bearer <token>
-```
+列表。支持过滤参数：
 
-未携带或 Token 无效时返回：
-```json
-// 401
-{ "error": "未认证" }
-// 或
-{ "error": "认证无效或已过期" }
-```
-
----
-
-### 文章管理
-
-| 方法 | 路径 | 说明 |
+| 参数 | 类型 | 说明 |
 |------|------|------|
-| `GET` | `/api/admin/posts` | 获取所有文章（含草稿） |
-| `POST` | `/api/admin/posts` | 创建新文章 |
-| `PUT` | `/api/admin/posts/:slug` | 更新文章 |
-| `DELETE` | `/api/admin/posts/:slug` | 删除文章 |
+| `page` | int | 页码，默认 1 |
+| `pageSize` | int | 每页数量，默认 10，最大 50 |
+| `category` | string | 按分类 slug 过滤 |
+| `tag` | string | 按标签过滤 |
+| `series` | string | 按系列 slug 过滤 |
+| `q` | string | 全文搜索 |
 
-#### 创建/更新文章请求体
+### `GET /api/posts/:slug`
+
+文章详情。自动递增 viewCount（异步）。
+
+### `GET /api/posts/:slug/related`
+
+相关文章推荐（基于分类/标签）。
+
+### `POST /api/posts/:slug/reactions`
+
+提交反应。限流，使用 IP+UA+REACTION_SALT 指纹去重。
+
+```json
+{ "type": "heart" }  // heart / like / wow / sad / angry
+```
+
+### `GET /api/posts/:slug/reactions`
+
+获取反应统计。
+
+```json
+{ "heart": 12, "like": 5, "wow": 2 }
+```
+
+---
+
+## 公开 — 评论 (`/api/comments/*`)
+
+### `GET /api/posts/:slug/comments`
+
+文章评论列表（已审核）。
+
+### `POST /api/posts/:slug/comments`
+
+提交评论。限流。匿名邮箱后台不可见（隐私加固）。
 
 ```json
 {
-  "slug": "my-post",
-  "title": "文章标题",
-  "content": "# Markdown 内容",
-  "excerpt": "摘要（可选）",
-  "coverColor": "from-cyan-500/30 to-blue-600/30",
-  "published": true,
-  "listed": true,
-  "tags": ["标签1", "标签2"],
-  "pinned": false,
-  "publishAt": null
+  "author": "匿名",
+  "email": "optional@example.com",
+  "content": "**Markdown** 支持"
 }
 ```
 
 ---
 
-### 评论管理
+## 公开 — 分类与系列
 
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| `GET` | `/api/admin/comments` | 获取所有评论（含待审核） |
-| `POST` | `/api/admin/comments/:id/approve` | 审核通过评论 |
-| `DELETE` | `/api/admin/comments/:id` | 删除评论 |
+### `GET /api/categories`
 
----
+全部分类。
 
-### 媒体管理
+### `GET /api/categories/:slug`
 
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| `POST` | `/api/admin/upload` | 上传图片（multipart/form-data） |
-| `GET` | `/api/admin/media` | 列出所有上传文件 |
-| `DELETE` | `/api/admin/media/:key` | 删除指定文件 |
-| `GET` | `/cdn/:key` | 通过 Worker 代理访问文件 |
+分类详情含文章列表。
 
----
+### `GET /api/series`
 
-### 站点设置
+全部系列（合集）。
 
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| `GET` | `/api/admin/settings` | 获取全部设置 |
-| `PUT` | `/api/admin/settings` | 更新设置 |
+### `GET /api/series/:slug`
+
+系列详情含按顺序排列的文章。
 
 ---
 
-### 数据备份
+## 公开 — 静态页
 
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| `GET` | `/api/admin/backup/export` | 导出 JSON 备份 |
-| `POST` | `/api/admin/backup/r2` | 备份到 R2/S3 存储 |
-| `GET` | `/api/admin/backup/r2-list` | 列出备份历史 |
-| `POST` | `/api/admin/backup/r2-preview` | 预览备份内容摘要 |
-| `POST` | `/api/admin/backup/r2-delete` | 删除备份文件 |
-| `POST` | `/api/admin/backup/restore` | 从 JSON 恢复数据 |
-| `POST` | `/api/admin/backup/webdav` | 备份到 WebDAV |
+### `GET /api/pages/:slug`
+
+静态页（如 `/about`、`/privacy`）。
 
 ---
 
-### 统计数据
+## 公开 — RSS / Sitemap
 
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| `GET` | `/api/admin/stats` | 获取阅读统计（总浏览量 + Top 10 文章） |
+### `GET /rss.xml`
 
----
+RSS 2.0 订阅源。边缘缓存 5 分钟。
 
-### 独立页管理
+### `GET /sitemap.xml`
 
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| `GET` | `/api/admin/pages` | 获取所有独立页（含未发布） |
-| `GET` | `/api/admin/pages/:slug` | 获取单个独立页 |
-| `POST` | `/api/admin/pages` | 创建或更新独立页 |
-| `POST` | `/api/admin/pages/delete` | 删除独立页 |
+站点地图。包含全部已发布文章 + 静态页。
 
 ---
 
-### 健康检查
+## 后台 — 文章管理 (`/api/admin/posts/*`)
 
-```
-GET /api/health
-```
+> 全部需 `Authorization: Bearer <token>`。
 
-**响应：**
+### `GET /api/admin/posts`
+
+管理后台文章列表（含草稿/计划发布）。
+
+### `POST /api/admin/posts`
+
+创建文章。
+
 ```json
-{ "status": "ok", "timestamp": "2024-01-01T00:00:00.000Z" }
+{
+  "slug": "hello-world",
+  "title": "你好世界",
+  "content": "Markdown 内容",
+  "status": "draft",       // draft | scheduled | published
+  "publishAt": null,        // ISO 8601, 仅 scheduled
+  "categoryIds": [1, 2],
+  "tagIds": [3],
+  "seriesId": null,
+  "isPinned": false
+}
 ```
+
+### `GET /api/admin/posts/:slug`
+
+含完整字段（草稿/计划/统计数据）。
+
+### `PUT /api/admin/posts/:slug`
+
+更新。自动创建版本快照（用于历史回滚）。
+
+### `DELETE /api/admin/posts/:slug`
+
+软删除。
+
+### `POST /api/admin/posts/:slug/restore`
+
+从软删除恢复。
+
+### `GET /api/admin/posts/:slug/versions`
+
+历史版本列表。
+
+### `POST /api/admin/posts/:slug/versions/:versionId/restore`
+
+恢复到指定版本。
+
+### `POST /api/admin/posts/:slug/localize-images`
+
+抓取文章中的远程图片，下载到 R2 并替换 URL（防外链失效）。
+
+---
+
+## 后台 — 批量操作
+
+### `POST /api/admin/posts/batch`
+
+```json
+{
+  "action": "publish",  // publish | unpublish | delete | pin | unpin
+  "slugs": ["hello", "world"]
+}
+```
+
+### `POST /api/admin/import`
+
+批量导入。Body 为统一的 `ImportPayload` 格式（前端 importer 输出）。
+
+```json
+{
+  "posts": [...],
+  "categories": [...],
+  "tags": [...],
+  "attachments": [...]
+}
+```
+
+支持来源: WordPress / Ghost / Hexo / Hugo / Jekyll / Halo。
+
+---
+
+## 后台 — 分类 / 标签 / 系列
+
+### `GET / POST / PUT / DELETE /api/admin/categories[/:id]`
+
+分类 CRUD。
+
+### `GET / POST / PUT / DELETE /api/admin/tags[/:id]`
+
+标签 CRUD。
+
+### `GET / POST / PUT / DELETE /api/admin/series[/:id]`
+
+系列 CRUD。
+
+---
+
+## 后台 — 评论审核 (`/api/admin/comments/*`)
+
+### `GET /api/admin/comments`
+
+待审核 + 已审核列表。
+
+### `PUT /api/admin/comments/:id`
+
+通过 / 拒绝。
+
+```json
+{ "status": "approved" }  // approved | rejected | pending
+```
+
+### `DELETE /api/admin/comments/:id`
+
+删除。
+
+---
+
+## 后台 — 媒体 (`/api/admin/media/*`)
+
+### `GET /api/admin/media`
+
+R2 文件列表。
+
+### `POST /api/admin/media/upload`
+
+上传。`multipart/form-data`。
+
+```http
+POST /api/admin/media/upload
+Content-Type: multipart/form-data
+
+file: <binary>
+```
+
+返回:
+
+```json
+{ "key": "uploads/...", "url": "/cdn/uploads/..." }
+```
+
+### `DELETE /api/admin/media/:key`
+
+删除文件。
+
+---
+
+## 后台 — 静态页 (`/api/admin/pages/*`)
+
+### `GET / POST / PUT / DELETE /api/admin/pages[/:slug]`
+
+CRUD 操作。`publish` 字段控制是否对公开 `/api/pages/:slug` 暴露。
+
+---
+
+## 后台 — 备份 / 恢复
+
+### `POST /api/admin/backup`
+
+导出全站数据 + 媒体清单为 JSON，并写入 R2 `backups/`。
+
+```json
+{ "key": "backups/2026-04-25.json", "size": 123456 }
+```
+
+### `POST /api/admin/restore`
+
+从备份 JSON 恢复（覆盖现有数据，谨慎）。
+
+### `POST /api/admin/r2-restore`
+
+仅从 R2 备份重新导入媒体清单（不动数据库）。
+
+---
+
+## 后台 — 数据分析
+
+### `GET /api/admin/analytics/overview`
+
+总览：浏览量 / 评论 / 反应趋势。
+
+### `GET /api/admin/analytics/posts`
+
+文章维度统计（按 viewCount 排序）。
+
+### `GET /api/admin/analytics/referrers`
+
+引荐源 Top N。
+
+---
+
+## 后台 — 系统设置
+
+### `GET / PUT /api/admin/settings`
+
+站点配置（标题、描述、社交链接、Logo 等）。
+
+---
+
+## 静态资源 (`/cdn/*`)
+
+### `GET /cdn/uploads/:filename`
+
+R2 反向代理。1 年强缓存。`immutable`。
+
+### `GET /cdn/backups/:filename`
+
+需鉴权。备份文件下载。
+
+---
+
+## 错误码
+
+| 状态 | 含义 | 常见原因 |
+|------|------|---------|
+| 400 | Bad Request | 参数缺失/格式错 |
+| 401 | Unauthorized | 缺 token / token 过期 |
+| 403 | Forbidden | 权限不足 |
+| 404 | Not Found | 资源不存在 |
+| 409 | Conflict | slug 重复 |
+| 413 | Payload Too Large | 上传文件超限 |
+| 429 | Too Many Requests | 触发限流 |
+| 500 | Internal Server Error | 服务器异常 |
+
+---
+
+## 延伸阅读
+
+- [后端指南](Backend-Guide#新增-api-端点) — 如何扩展端点
+- [安全设计](Security#输入与输出) — 净化与限流策略
+- [前端指南](Frontend-Guide#api-调用) — 客户端调用示例

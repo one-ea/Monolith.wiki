@@ -1,290 +1,214 @@
-# ☁️ 部署指南
+# 🚢 部署指南
 
-## 架构概览
+Monolith 提供两种部署方式：
 
-```
-GitHub 仓库
-    │ git push
-    ▼
-本地构建 + wrangler deploy
-    │
-    ├── 后端 → Cloudflare Workers（monolith-server）
-    │         · D1 数据库
-    │         · R2 对象存储
-    │
-    └── 前端 → Cloudflare Pages（monolith-client）
-              · 静态资源 (dist/)
-              · Pages Functions (反向代理)
-```
+| 方式 | 适合场景 | 推荐度 |
+|------|---------|--------|
+| **一键脚本** (`npm run deploy:cloudflare`) | 本地开发者首次部署 | ⭐⭐⭐⭐⭐ |
+| **GitHub Actions** | 团队协作 / 持续部署 | ⭐⭐⭐⭐ |
 
 ---
 
-## 前置准备
+## 部署前准备
 
-1. **Cloudflare 账号**，并已安装 Wrangler CLI：
-   ```bash
-   npm install -g wrangler
-   wrangler login
-   ```
+### 1. Cloudflare 资源
 
-2. **创建 D1 数据库**：
-   ```bash
-   npx wrangler d1 create monolith-db
-   # 记录输出的 database_id，填入 server/wrangler.toml
-   ```
-
-3. **创建 R2 Bucket**：
-   ```bash
-   npx wrangler r2 bucket create monolith-assets
-   ```
-
-4. **配置生产密钥**：
-   ```bash
-   cd server
-   npx wrangler secret put ADMIN_PASSWORD    # 管理员登录密码
-   npx wrangler secret put JWT_SECRET        # JWT 签名密钥（随机长字符串）
-   ```
-
----
-
-## 推荐方式：一键部署（最省心）
-
-如果你不想手动来回切 Dashboard、填 `API_BASE`、再重发前端，直接使用仓库内置脚本：
+在 Cloudflare Dashboard 准备：
 
 ```bash
-npm install
-npm run deploy:cloudflare
+# D1 数据库
+npx wrangler d1 create monolith-db
+# 记录 database_id，写入 server/wrangler.toml
+
+# R2 桶
+npx wrangler r2 bucket create monolith-uploads
+
+# Pages 项目（首次部署自动创建）
+# 项目名建议：monolith-client
 ```
 
-脚本会自动完成：
+### 2. 关键密钥（生产）
 
-1. 远程执行 D1 全量迁移
-2. 部署 Workers 后端
-3. 自动识别新的 `workers.dev` 地址
-4. 将该地址写入 Cloudflare Pages 项目的 `API_BASE`
-5. 构建并部署前端到 Cloudflare Pages
+| Secret | 来源 | 必须 |
+|--------|------|------|
+| `ADMIN_PASSWORD` | 自定义强密码 | ✅ |
+| `JWT_SECRET` | `openssl rand -base64 48` | ✅ |
+| `REACTION_SALT` | `openssl rand -base64 32` | ✅ |
+| `WEBHOOK_URLS` | 通知接收端，逗号分隔 | 可选 |
+| `CORS_ALLOWED_ORIGINS` | 限定 CORS 域名 | 可选 |
+
+注入方式：
+
+```bash
+cd server
+npx wrangler secret put ADMIN_PASSWORD
+npx wrangler secret put JWT_SECRET
+npx wrangler secret put REACTION_SALT
+```
+
+---
+
+## 推荐方式：一键部署
+
+```bash
+# 在仓库根目录
+npm run deploy:cloudflare -- \
+  --pages-project monolith-client \
+  --branch main
+```
+
+脚本依次执行：
+
+1. ✅ **远程迁移** — `wrangler d1 migrations apply monolith-db --remote`
+2. ✅ **Workers 部署** — `wrangler deploy`，自动识别 workers.dev 域名
+3. ✅ **写入 API_BASE** — `wrangler pages secret put MONOLITH_API_BASE` 同步到 Pages
+4. ✅ **构建前端** — `cd client && npm run build`
+5. ✅ **发布 Pages** — `wrangler pages deploy client/dist --branch main`
 
 ### 常用参数
 
 ```bash
-# 指定 Pages 项目名与生产分支
-npm run deploy:cloudflare -- --pages-project monolith-client --branch main
-
-# 自动识别失败时手动指定后端地址
-npm run deploy:cloudflare -- --api-base https://your-worker.your-account.workers.dev
-
-# 仅重发前端，不重复跑迁移/后端部署
-npm run deploy:cloudflare -- --skip-migrate --skip-server --api-base https://your-worker.your-account.workers.dev
+--skip-migrate     # 跳过数据库迁移（schema 没变时）
+--skip-server      # 只发布前端
+--skip-client      # 只发布后端
+--api-base URL     # 手动指定 Workers URL（自定义域名场景）
+--branch preview   # 部署到预览环境
 ```
 
-> 这个脚本专门用于解决最常见的部署事故：Pages Functions 还在指向旧后端或默认后端，导致“发文章保存失败 / 无法创建页面 / 媒体上传失败”。
+> **铁律**: Pages 必须从 `client/` 目录部署 `dist/`，禁止从仓库根部署。
 
 ---
 
-## 手动部署（适合需要逐步确认时）
+## GitHub Actions 持续部署
 
-## 第一步：部署后端（Workers）
+### 1. 配置 Repository Secrets
+
+在 `Settings → Secrets and variables → Actions` 添加：
+
+- `CLOUDFLARE_API_TOKEN` — Dashboard → My Profile → API Tokens 创建
+  - 权限：Account / D1:Edit, Workers Scripts:Edit, Pages:Edit
+- `CLOUDFLARE_ACCOUNT_ID` — Dashboard 右侧栏复制
+- `ADMIN_PASSWORD`, `JWT_SECRET`, `REACTION_SALT` — 同上
+
+### 2. 启用 workflow
+
+`.github/workflows/deploy-cloudflare.yml` 已配置：
+
+- **手动触发**: Actions → Deploy → Run workflow（可选 branch / skip 选项）
+- **自动触发**: push 到 `main` 且修改了 `client/` `server/` `scripts/`
+
+### 3. 首次运行
 
 ```bash
-cd server
-
-# 运行远程数据库迁移
-npx wrangler d1 migrations apply monolith-db --remote
-
-# 部署 Workers
-npx wrangler deploy
+# 仓库页面 → Actions → Deploy to Cloudflare → Run workflow
+# 或本地用 gh CLI:
+gh workflow run deploy-cloudflare.yml
 ```
-
-部署完成后记录 Workers URL，格式如：`https://monolith-server.your-account.workers.dev`
-
----
-
-## 第二步：配置 Pages 的 API_BASE（关键步骤）
-
-前端并不是直接把请求写死到浏览器里，而是通过 **Cloudflare Pages Functions** 代理 `/api/*`、`/cdn/*`、`/rss.xml` 到 Workers 后端。
-
-因此，**部署完后端后，必须把 Pages 项目的 `API_BASE` 设置成你的 Workers 地址**，否则后台新建页面、保存文章、上传媒体都可能失败。
-
-在 Cloudflare Dashboard → Pages → `monolith-client` → Settings → Environment Variables / Secrets 中添加：
-
-| 变量名 | 值 |
-|--------|---|
-| `API_BASE` | `https://your-worker.your-account.workers.dev` |
-
-也可以用命令行设置：
-
-```bash
-printf '%s' 'https://your-worker.your-account.workers.dev' | npx wrangler pages secret put API_BASE --project-name monolith-client
-```
-
-> 修改 `API_BASE` 后，**必须重新部署前端**，否则当前生产分支上的 Functions 仍可能使用旧值。
-
-## 第三步：部署前端（Pages）
-
-### 构建并部署
-
-```bash
-cd client
-
-# 构建
-npm run build
-
-# 部署到生产
-npx wrangler pages deploy dist --project-name monolith-client --branch=main --commit-dirty=true
-```
-
-> ⚠️ **必须指定 `--branch=main`**，否则 Cloudflare 可能把部署视为预览环境，而不是生产环境。
-
-### 关于 API 代理地址
-
-前端内置了 **Pages Functions** 反向代理，自动将 `/api/*`、`/cdn/*`、`/rss.xml` 请求转发到 Workers 后端；这些代理现在只认 `API_BASE`，不再建议依赖源码里的默认后端兜底。
-
-也就是说：
-
-- 正确做法：设置 `API_BASE`，然后重新部署前端
-- 不推荐做法：去改 `client/functions/*` 里的默认后端地址
-
-如果你之前发现“重部署后端后还是跳去默认后端，只能手改前端源码才行”，根因通常就是：
-
-1. `API_BASE` 没有配置成功，或者配在了错误环境
-2. 改完 `API_BASE` 后没有重新部署当前 Pages 分支
-3. Pages Functions 仍在跑上一版部署的配置
-
-这不是必须改源码，而是部署链路里少了一步“把新的 Workers 地址写入 Pages，并重新部署前端”。
-
-### 旧文档兼容说明
-
-历史版本文档里曾提到可改源码中的默认 URL，这只能作为应急手段；当前推荐始终使用 `API_BASE`。
-
----
-
-## 第四步：验证部署是否真的成功
-
-请按下面顺序检查，不要只看首页能打开：
-
-### 1. 检查后端健康状态
-
-访问：
-
-```text
-https://你的前端域名/api/health
-```
-
-如果这里不通，后台的新建页面、发文章、上传图片都会失败。
-
-### 2. 登录后台进行真实写操作
-
-至少做 3 个动作：
-
-1. 新建测试文章并保存
-2. 新建测试页面并保存
-3. 上传一张测试图片
-
-只要这三步里有任何一步失败，优先检查：
-
-- `API_BASE` 是否指向新部署的 Workers 地址
-- Pages 是否重新部署到了目标分支
-- 部署日志里是否出现 `Uploading Functions bundle`
-- D1 迁移是否已经跑完
-
-### 3. 如果改完环境变量后仍旧异常
-
-这时很可能是旧部署仍在服务，或者 CDN 有短暂缓存。建议：
-
-1. 重新执行一次前端部署
-2. 使用最新部署生成的唯一 URL 验证
-3. 再回到正式域名确认
-
----
-
-## 环境变量一览
-
-### Cloudflare Workers（后端）
-
-| 变量名 | 类型 | 说明 |
-|--------|------|------|
-| `ADMIN_PASSWORD` | Secret | 管理员登录密码 |
-| `JWT_SECRET` | Secret | JWT 签名密钥（至少 32 字符的随机字符串） |
-| `DB_PROVIDER` | Var（可选） | 数据库类型：`d1`（默认）/ `turso` / `postgres` |
-| `STORAGE_PROVIDER` | Var（可选） | 存储类型：`r2`（默认）/ `s3` |
-| `BLOG_NAME` | Var | 博客名称（在 `wrangler.toml` 中配置） |
-
-<details>
-<summary>使用 Turso 时的额外变量</summary>
-
-| 变量名 | 说明 |
-|--------|------|
-| `TURSO_DATABASE_URL` | Turso 数据库 URL |
-| `TURSO_AUTH_TOKEN` | Turso 认证 Token |
-</details>
-
-<details>
-<summary>使用 PostgreSQL 时的额外变量</summary>
-
-| 变量名 | 说明 |
-|--------|------|
-| `DATABASE_URL` | PostgreSQL 连接字符串 |
-</details>
-
-<details>
-<summary>使用 S3 兼容存储时的额外变量</summary>
-
-| 变量名 | 说明 |
-|--------|------|
-| `S3_ENDPOINT` | S3 端点 URL |
-| `S3_REGION` | 区域 |
-| `S3_ACCESS_KEY_ID` | Access Key |
-| `S3_SECRET_ACCESS_KEY` | Secret Key |
-| `S3_BUCKET` | Bucket 名称 |
-</details>
-
-### Cloudflare Pages（前端）
-
-| 变量名 | 说明 |
-|--------|------|
-| `API_BASE` | Workers 后端地址（Pages Functions 代理使用，必配） |
-
----
-
-## 分支与环境对应关系
-
-| Cloudflare Pages 分支 | 访问地址 | 说明 |
-|----------------------|---------|------|
-| `main` | `monolith-client.pages.dev`（生产域名） | **生产环境** |
-| `dev` | `dev.monolith-client.pages.dev` | 开发预览线 |
 
 ---
 
 ## 自定义域名
 
-在 Cloudflare Pages 控制台 → 你的项目 → **自定义域** 中添加域名，并在 DNS 设置中添加 CNAME 记录。
+### Workers 后端
+
+```bash
+# server/wrangler.toml
+[[routes]]
+pattern = "api.example.com/*"
+zone_name = "example.com"
+```
+
+```bash
+npx wrangler deploy
+```
+
+### Pages 前端
+
+Dashboard → Pages → monolith-client → Custom domains → 添加 `blog.example.com`，自动签发 SSL。
+
+绑定后，前端 Pages Functions 会自动反向代理到 Workers 域，无需改代码。
 
 ---
 
-## 回滚操作
+## 切换数据库后端
 
-在 Cloudflare Pages/Workers 控制台的部署列表中，找到之前的稳定版本，点击 **Rollback to this deployment** 即可一键回滚。
+### 切到 Turso
+
+```bash
+cd server
+npx wrangler secret put DB_PROVIDER
+# 输入: turso
+npx wrangler secret put TURSO_DATABASE_URL
+npx wrangler secret put TURSO_AUTH_TOKEN
+
+npm run db:push:turso        # 同步 schema
+npx wrangler deploy
+```
+
+### 切到 PostgreSQL
+
+```bash
+npx wrangler secret put DB_PROVIDER  # postgres
+npx wrangler secret put POSTGRES_URL # postgres://...
+
+npm run db:push:pg
+npx wrangler deploy
+```
+
+详细对比见 [存储适配器](Storage-Adapters)。
+
+---
+
+## 部署校验清单
+
+- [ ] `https://your-worker.workers.dev/api/health` 返回 `{"status":"ok"}`
+- [ ] 前端首页加载，文章列表正常
+- [ ] 后台登录页能进入并成功登录
+- [ ] 上传一张图，访问 `/cdn/uploads/<filename>` 能看到
+- [ ] 浏览器 DevTools → Network 检查 Cache-Control 头
+- [ ] 安全头：`Strict-Transport-Security`, `X-Content-Type-Options`, `Content-Security-Policy`
 
 ---
 
 ## 常见问题
 
-### Q: 备份和下载功能为什么失败？
+### Q: Wrangler OAuth 部署 429
 
-A: 前端通过 Pages Functions 反向代理调用后端 API。如果 `API_BASE` 未配置、配置后没重新部署前端、或者 Functions bundle 没有成功上传，写操作都会失败。检查部署日志中是否出现 `✨ Uploading Functions bundle`，并确认 `/api/health` 可访问。
+Wrangler 短时间内多次部署触发限流，等约 60 秒，或改用 `CLOUDFLARE_API_TOKEN`：
 
-### Q: 为什么首页能开，但创建页面和发文章保存失败？
+```bash
+export CLOUDFLARE_API_TOKEN=...
+npx wrangler deploy
+```
 
-A: 这是最典型的“静态页面正常，但 API 代理没接通”的症状。首页资源来自 Pages 静态文件，即使后端没接好也能打开；但后台保存文章、新建页面、上传媒体都依赖 `/api/*`，因此会立即失败。优先检查 `API_BASE`、Pages Functions 是否生效，以及 D1 迁移是否完成。
+### Q: Pages Functions 不工作
 
-### Q: 我改了 API_BASE，为什么还是请求到默认后端？
+确认 `client/functions/_routes.json` 存在且未被 build 流程覆盖，包含正确的 `include`/`exclude`。
 
-A: 通常不是代码必须手改，而是 **改完 `API_BASE` 后没有重新部署当前分支**，导致线上仍在跑旧版 Functions。重新部署前端即可；若仍异常，再用最新部署唯一 URL 验证，排除 CDN 短缓存影响。
+### Q: 数据库迁移生产失败
 
-### Q: 部署后首页文章列表为空？
+```bash
+# 单独执行
+cd server
+npx wrangler d1 migrations apply monolith-db --remote
+```
 
-A: 确认 `wrangler.toml` 中的 D1 `database_id` 与你实际使用的数据库一致。迁移也需要在远程数据库上执行过。
+如果报 `Schema mismatch`，说明本地与远程迁移版本不一致，需手动核对 `server/migrations/` 与 D1 内置迁移表 `d1_migrations`。
 
-### Q: 如何切换存储后端？
+### Q: 想回滚
 
-A: 在 `wrangler.toml` 的 `[vars]` 中设置 `DB_PROVIDER` 和 `STORAGE_PROVIDER`，然后重新部署 Worker。详见 [存储适配器](Storage-Adapters)。
+```bash
+# Workers 回滚
+npx wrangler rollback
+
+# Pages 回滚
+# Dashboard → Pages → Deployments → Rollback to this deployment
+```
+
+---
+
+## 延伸阅读
+
+- [架构概览](Architecture#关键设计决策) — 部署链路设计原理
+- [安全设计](Security) — 生产环境强制安全头
+- [分支策略](Branch-Strategy) — Git 工作流与版本号管理

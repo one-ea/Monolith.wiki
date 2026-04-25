@@ -1,132 +1,159 @@
 # 🚀 快速开始
 
-## 环境要求
-
-| 工具 | 最低版本 | 说明 |
-|------|---------|------|
-| Node.js | 18+ | 推荐通过 nvm 管理 |
-| npm | 8+ | 包管理器 |
-| Wrangler CLI | 4.x | Cloudflare 命令行工具 |
-| Git | 2.x | 版本控制 |
+5 分钟跑起本地 Monolith 开发环境。
 
 ---
 
-## 1. 克隆项目
+## 环境要求
+
+| 工具 | 版本 | 用途 |
+|------|------|------|
+| Node.js | ≥ 18 LTS | 运行时 (推荐用 nvm/fnm 管理) |
+| npm | ≥ 8 | 包管理 |
+| Wrangler | ≥ 4.x | Cloudflare CLI (随项目自动安装) |
+| Git | ≥ 2.x | 版本控制 |
+
+---
+
+## 1. 克隆 + 安装
 
 ```bash
 git clone https://github.com/one-ea/Monolith.git
 cd Monolith
-```
 
----
-
-## 2. 安装依赖
-
-```bash
-# 安装根工作区依赖
+# 一次安装所有 workspace（根 + client + server）
 npm install
-
-# 安装前端依赖
-cd client && npm install && cd ..
-
-# 安装后端依赖
-cd server && npm install && cd ..
 ```
+
+> 项目使用 npm workspaces，无需手动 `cd client && npm install`。
 
 ---
 
-## 3. 配置环境变量
+## 2. 配置后端密钥
 
-### 后端环境变量（`.dev.vars`）
-
-在 `server/` 目录下创建 `.dev.vars` 文件：
+在 `server/` 目录下创建 `.dev.vars`：
 
 ```bash
 # server/.dev.vars
-ADMIN_PASSWORD=your_secure_password_here
-JWT_SECRET=your_random_jwt_secret_here
+ADMIN_PASSWORD=change_me_to_a_strong_password
+JWT_SECRET=随机生成至少32位字符串
+REACTION_SALT=另一个随机盐值
 
-# 数据库选择（可选，默认为 d1）
-DB_PROVIDER=d1
+# 可选：切换数据库后端（默认 d1）
+# DB_PROVIDER=turso
+# TURSO_DATABASE_URL=libsql://your-db.turso.io
+# TURSO_AUTH_TOKEN=eyJ...
 
-# 对象存储选择（可选，默认为 r2）
-STORAGE_PROVIDER=r2
+# 可选：切换对象存储（默认 r2）
+# STORAGE_PROVIDER=s3
+# S3_BUCKET=...
 ```
 
-> ⚠️ **安全注意**：`.dev.vars` 已被 `.gitignore` 忽略，请勿提交到 Git。
-
-### 前端环境变量（本地开发可选，生产部署不要依赖它）
-
-在 `client/` 目录下创建 `.env.local` 文件（本地开发时通常不需要，因为 Vite 代理已配置）：
-
-```bash
-# 仅用于本地直连某个远程 Worker 的特殊场景
-VITE_API_URL=https://your-worker.your-domain.workers.dev
-```
-
-> 生产环境真正生效的后端地址来自 **Cloudflare Pages 的 `API_BASE`**，不是这里的 `VITE_API_URL`。如果线上部署后出现“保存文章失败 / 无法创建页面”，请优先检查 Pages 项目的 `API_BASE` 与前端重新部署，而不是修改前端源码。
+> ⚠️ `.dev.vars` 与 `.env*` 已在 `.gitignore`，禁止提交。
+> 💡 生成 JWT_SECRET：`openssl rand -base64 48`
 
 ---
 
-## 4. 初始化本地数据库（D1）
+## 3. 初始化本地 D1 数据库
 
 ```bash
 cd server
 
-# 创建本地 D1 数据库
-npx wrangler d1 create monolith-db --local
-
-# 运行数据库迁移
+# 应用所有迁移到本地 D1
 npx wrangler d1 migrations apply monolith-db --local
+
+# (可选) 灌入测试种子文章
+npm run db:seed:test-posts:local
 ```
+
+> 本地 D1 数据存储于 `server/.wrangler/state/v3/d1/`，删除即重置。
 
 ---
 
-## 5. 启动开发服务器
+## 4. 启动开发服务器
 
-需要同时启动前端和后端两个服务：
+需要两个终端并行：
 
-### 后端（Workers Dev Server）
+### 终端 A：后端 Workers
+
 ```bash
 cd server
 npm run dev
-# 运行在 http://localhost:8787
+# 监听 http://localhost:8787
 ```
 
-### 前端（Vite Dev Server）
+### 终端 B：前端 Vite
+
 ```bash
-# 新开一个终端
 cd client
 npm run dev
-# 运行在 http://localhost:5173
+# 监听 http://localhost:5173
 ```
 
-> 💡 Vite 已配置代理，所有 `/api/*` 请求会自动转发到 `localhost:8787`，无需手动配置跨域。
+> Vite 已配置 dev proxy，所有 `/api/*` 自动转发到 `localhost:8787`，无需改代码。
 
 ---
 
-## 6. 访问项目
+## 5. 访问与登录
 
-| 地址 | 说明 |
+| 入口 | 说明 |
 |------|------|
 | `http://localhost:5173` | 博客前台 |
-| `http://localhost:5173/admin` | 管理后台（双击 Logo 或按 Ctrl+Shift+A 触发登录） |
+| `http://localhost:5173/admin/login` | 后台登录页 (直接访问) |
+| 双击 Logo / `Ctrl+Shift+A` | 隐藏式后台触发 |
 | `http://localhost:8787/api/health` | 后端健康检查 |
+
+登录密码 = `.dev.vars` 中的 `ADMIN_PASSWORD`。
 
 ---
 
-## 常见问题
-
-### Q: 后端提示 "ADMIN_PASSWORD not set"
-请检查 `server/.dev.vars` 文件是否存在且格式正确。
-
-### Q: 前端 API 请求 404
-请确认后端开发服务器已在 `localhost:8787` 运行。
-
-### Q: 数据库迁移失败
-先删除 `server/.wrangler/` 目录中的本地数据库文件，再重新执行迁移。
+## 6. 常用脚本
 
 ```bash
+# 根目录
+npm run lint              # ESLint 全工程
+npm run deploy:cloudflare # 一键部署到生产
+
+# server/
+npm run dev               # Workers 本地开发
+npm run db:generate       # 修改 schema.ts 后生成迁移 SQL
+npm run db:seed:test-posts:local
+
+# client/
+npm run dev               # Vite 开发
+npm run build             # 构建到 dist/
+npm run preview           # 本地预览生产构建
+```
+
+---
+
+## 故障排查
+
+### Q: `ADMIN_PASSWORD not set`
+
+`.dev.vars` 不存在或未在 `server/` 目录下，确认路径与文件名拼写。
+
+### Q: `/api/*` 请求 404
+
+后端未启动，确认终端 A 的 `wrangler dev` 还在运行。
+
+### Q: 数据库迁移报错
+
+```bash
+# 重置本地 D1
 rm -rf server/.wrangler/state
 cd server && npx wrangler d1 migrations apply monolith-db --local
 ```
+
+### Q: 前端报 `Failed to fetch`
+
+检查浏览器控制台是否被广告拦截器误伤；切换到隐身窗口验证。
+
+---
+
+## 下一步
+
+- 改第一篇文章 → [前端指南](Frontend-Guide#新增页面步骤)
+- 加新 API 端点 → [后端指南](Backend-Guide#新增-api-端点)
+- 部署到生产 → [部署指南](Deployment)
+- 接入 AI 助手 → [MCP 集成](MCP-Integration)

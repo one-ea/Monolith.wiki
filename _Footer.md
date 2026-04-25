@@ -1,0 +1,1 @@
+**Monolith** · 边缘原生全栈博客 · [MIT License](https://github.com/one-ea/Monolith/blob/main/LICENSE) · 文档以 [main 分支](https://github.com/one-ea/Monolith/tree/main) 代码为准
