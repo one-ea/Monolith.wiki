@@ -69,6 +69,23 @@ migrations_dir = "src/migrations"
 
 > Windows 用户建议用 [nvm-windows](https://github.com/coreybutler/nvm-windows) 安装 Node，避免直接安装包路径污染。
 
+#### Windows 11 前置卫生（强烈建议，v2.3.1+）
+
+部署脚本本身已处理 npm shim / spawnSync / 非 TTY 三大坑，但下面三条「环境卫生」类问题需用户自己防：
+
+1. **关闭 git autocrlf**：clone 前先执行
+   ```powershell
+   git config --global core.autocrlf input
+   ```
+   否则 `wrangler.toml` / `*.mjs` 会被改成 CRLF，wrangler 解析 toml 偶发报怪错。脚本启动时会检测并 warn。
+2. **避开 OneDrive / 网盘同步路径**：把仓库放在 `C:\dev\Monolith` 等纯本地目录，不要放 `C:\Users\<you>\OneDrive\` 下，否则 OneDrive 实时同步会与 Node `fs.watch` 抢锁，构建偶发卡死。脚本启动时会检测并 warn。
+3. **Defender 排除（可选，加速构建）**：设置 → 病毒和威胁防护 → 排除项 → 添加仓库根目录的 `node_modules` `dist` `.wrangler`。
+
+#### macOS 注意点
+
+- **不要 `brew install wrangler`**：Apple Silicon 上 Homebrew 可能拿到 x86_64 binary 跑 Rosetta，偶发段错误。始终用项目本地的 `npx wrangler`（自动是 ARM64）。
+- **首次 OAuth 触发 Gatekeeper**：macOS Sequoia 15+ 弹「无法验证开发者」对话框时，系统设置 → 隐私与安全性 → 允许通过即可。
+
 ### 步骤 3 · 生成必备密钥
 
 Monolith 需要三个 secret，本机生成后由部署脚本写入 Workers：
@@ -124,9 +141,17 @@ curl https://monolith-server.<your-subdomain>.workers.dev/api/health
 # 前端首页
 curl -I https://<your-pages-project>.pages.dev
 # 应返回 HTTP/2 200
+
+# 管理员登录（可选 curl 验证，正式使用走浏览器 /admin 即可）
+curl -X POST https://monolith-server.<your-subdomain>.workers.dev/api/auth/login \
+  -H 'Content-Type: application/json' \
+  -d "{\"password\":\"$ADMIN_PASSWORD\"}"
+# 应返回 {"token":"<JWT>"}，后续 /api/admin/* 携带 Authorization: Bearer <token>
 ```
 
 浏览器打开 `/admin`，用 `ADMIN_PASSWORD` 登录。看到「主页 / 文章 / 媒体 / 设置」面板即部署成功。
+
+> 注意：登录端点是 `/api/auth/login`，不是 `/api/admin/login`。后者会返回 401 「未认证」。
 
 ---
 
