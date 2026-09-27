@@ -15,6 +15,7 @@
 - [API 参考](API-Reference)
 
 ### 运维
+- [控制台配置](Console-Settings)
 - [安全设计](Security)
 - [分支策略](Branch-Strategy)
 

@@ -111,7 +111,15 @@ $env:REACTION_SALT  = -join ((48..57)+(97..102) | Get-Random -Count 32 | %{ [cha
 | `JWT_SECRET` | Session token 签名密钥 | ≥ 48 字符 |
 | `REACTION_SALT` | 文末 Reaction 匿名 ID 加盐 | ≥ 32 字符 |
 
-> 三个 secret 也可以在 Cloudflare Dashboard → 对应 Worker → Settings → Variables and Secrets 手动添加，只要在 deploy 脚本前完成即可。
+可选 secret（对应功能开启时才需要，配置方式见 [控制台配置](Console-Settings)）：
+
+| Secret | 用途 |
+|--------|------|
+| `TURNSTILE_SECRET` | 登录页 Cloudflare Turnstile 人机验证（控制台"安全防护"开启时必需） |
+| `RESEND_API_KEY` | 新评论 / 友链邮件通知（发件人、收件人在控制台"通知与集成"配置） |
+| `CLOUDFLARE_API_TOKEN` | AE 增强分析 GraphQL 查询（需 Account Analytics:Read 权限） |
+
+> 基础 secret 也可以在 Cloudflare Dashboard → 对应 Worker → Settings → Variables and Secrets 手动添加，只要在 deploy 脚本前完成即可。
 
 ### 步骤 4 · 一键部署
 
@@ -130,6 +138,21 @@ npm run deploy:cloudflare
 ==> 构建前端                    (vite build + PWA generateSW)
 ==> 部署 Cloudflare Pages 前端  (wrangler pages deploy --branch main)
 ```
+
+### 步骤 4b · 不覆盖生产 secret 的分步部署（已上线站点日常更新）
+
+`deploy:cloudflare` 的 secret 步骤会用**当前 shell 的明文覆盖**远端值。已上线站点本地没有明文时，走分步链路，业务 secret 全程不被触碰：
+
+```bash
+cd server && npx wrangler d1 migrations apply monolith-db --remote
+node ../scripts/reconcile-d1-schema.mjs --remote
+npm run deploy:server
+npx wrangler pages secret put API_BASE --project-name monolith-client --env production   # 交互输入你的 workers.dev URL
+npm run build
+cd ../client && npx wrangler pages deploy dist --project-name monolith-client --branch main --commit-dirty=true
+```
+
+> 前端上传受 `client/public/.assetsignore` 约束：旧格式字体（`.ttf`/`.woff`）不上传，Pages 体积约 2.2MB / 97 个文件。
 
 ### 步骤 5 · 验证
 

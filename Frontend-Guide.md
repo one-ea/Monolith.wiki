@@ -102,33 +102,42 @@ import { Route, Switch } from 'wouter';
 
 ## 主题系统
 
-### CSS 变量 (`globals.css`)
+### 设计语言：GitHub Primer
+
+`globals.css` 的核心 token 对齐 GitHub 官方设计系统（`@primer/primitives` "浅色-默认 / 深色-默认"），亮暗两套成对维护：
 
 ```css
-:root {
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.13 0.005 260);
-  --card:       oklch(0.98 0.002 260);
-  --border:     oklch(0 0 0 / 8%);
-  --primary:    oklch(0.55 0.15 200);
+/* 深色 - 默认 */
+:root, :root[data-theme="dark"] {
+  --background: #0d1117;   /* canvas */
+  --foreground: #f0f6fc;   /* fg.default */
+  --card:       #161b22;   /* canvas.subtle */
+  --border:     #3d444d;   /* border.default（实色） */
+  --ring:       #4493f8;   /* accent.fg：链接 / focus / 选中 */
 }
 
-.dark {
-  --background: oklch(0.13 0.005 260);
-  --foreground: oklch(0.93 0 0);
-  --card:       oklch(0.18 0.005 260);
-  --border:     oklch(1 0 0 / 8%);
+/* 浅色 - 默认 */
+:root[data-theme="light"] {
+  --background: #ffffff;
+  --foreground: #1f2328;
+  --card:       #f6f8fa;
+  --border:     #d1d9e0;
+  --ring:       #0969da;
 }
 ```
 
-### 切换器
+代码块高亮（`--hljs-*`）同样采用 GitHub 亮暗两套官方语法配色；文章标签是 GitHub 风格彩色 label（`.tag-chip` + `.tag-hue-0~5`，按标签名稳定散列取色，见 `lib/tag-color.ts`）。
 
-`components/theme-toggle/` 使用 `next-themes` 风格 hook：
+### 站点级主题管控
 
-```tsx
-const { theme, setTheme } = useTheme();
-setTheme(theme === 'dark' ? 'light' : 'dark');
-```
+主题**不由访客切换**，而是站点级设置（控制台 → 站点配置 → 主题外观），链路：
+
+1. `index.html` 内联脚本在 React 加载前读取 `monolith_site_theme` cookie（`mode|style`，白名单校验）设置 `data-theme` / `data-style` / `theme-color`，防首屏闪烁
+2. `SiteSettingsProvider`（`lib/site-settings.tsx`）在公共设置 `ready` 后应用 `site_theme_mode` / `site_theme_style` 并回写 cookie；"跟随系统"模式监听 `prefers-color-scheme`
+3. `lib/site-theme.ts` 是唯一的应用函数；控制台主题页点击即在本页预览（未保存刷新还原）
+4. 旧版访客本地偏好键（`theme` / `monolith-theme-style`）由内联脚本清理
+
+自定义注入逻辑在 `lib/custom-injection.ts`（片段模型 / DOMPurify 白名单 / 脚本单次执行），详见 [控制台配置](Console-Settings)。
 
 > ⚠️ 任何 UI 组件改动必须双主题对照检查。可触发 `ui-dual-theme-audit` skill 自动审计。
 

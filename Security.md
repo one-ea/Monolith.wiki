@@ -161,9 +161,11 @@ build: { sourcemap: false }
 
 | 工具 | 范围 | 触发 |
 |------|------|------|
-| **CodeQL** | TS/JS 漏洞模式 | push + 每周 |
-| **Dependabot** | npm 依赖 CVE | 每日 |
+| **CodeQL** | TS/JS 漏洞模式（**extended** 扩展查询集） | push + 每周 |
+| **Gitleaks** | 全历史密钥扫描（CI 必需检查，`.gitleaks.toml` 含 AI 密钥等非提供商模式自定义规则） | push + PR |
+| **Dependabot** | npm 依赖 CVE + 版本更新（minor/patch 自动合并，major 人工审） | 每日 |
 | **ESLint** | 代码安全规则 (no-eval, no-script-url) | push + PR |
+| **Secret scanning + Push protection** | GitHub 原生：推送时拦截密钥 | 实时 |
 
 ### 依赖审计
 
@@ -172,7 +174,19 @@ npm audit --production
 npm outdated
 ```
 
-CI 中失败会阻塞合并。
+CI 中失败会阻塞合并（`Lint` / `Typecheck` / `Build` / `Gitleaks` 均为 main 与 dev 分支的必需检查，且强制 review thread 全部 resolved）。
+
+---
+
+## 登录防护（控制台可调）
+
+- **Cloudflare Turnstile** — 控制台"安全防护"开启后，登录前必须通过人机验证；服务端经 `siteverify` 校验（网络异常按失败处理，防绕过），未配置 `TURNSTILE_SECRET` 时返回明确的 503 修复指引
+- **JWT 会话时长** — 1 / 7 / 30 天可选，重新登录后按新时长签发
+- **速率限制** — 登录（默认 5 次 / 15 分钟）、友链申请（3 次 / 小时）、留言板（5 次 / 小时）全部控制台可调（服务端 clamp 白名单，15s 缓存）；限流为 isolate 级内存实现，属"尽力而为"，Turnstile 是登录的硬防线
+
+## 凭据边界
+
+真实密钥只通过 Workers secret / CI secret 注入，**永不**写入 D1 settings、仓库、文档或日志；控制台对凭据只做布尔状态检测（`/api/admin/*-status` 端点不返回任何值）。详见 [控制台配置 · 配置与 Secret 的边界](Console-Settings)。
 
 ---
 

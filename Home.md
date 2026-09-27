@@ -17,6 +17,7 @@
 | **想本地跑起来** | [快速开始](Quick-Start) → [部署指南](Deployment) |
 | **想了解架构** | [架构概览](Architecture) → [存储适配器](Storage-Adapters) |
 | **想二次开发** | [前端指南](Frontend-Guide) · [后端指南](Backend-Guide) → [API 参考](API-Reference) |
+| **想配置站点** | [控制台配置](Console-Settings) — 主题、防护、通知、注入、SEO 全在后台 |
 | **想接入 AI 助手** | [MCP 集成](MCP-Integration) |
 | **想贡献代码** | [分支策略](Branch-Strategy) → [安全设计](Security) |
 
@@ -42,7 +43,8 @@
 
 ### 运维
 
-- [安全设计](Security) — 认证、防注入、密钥管理 14 项加固
+- [控制台配置](Console-Settings) — 八大配置面 + 设置键参考 + secret 边界
+- [安全设计](Security) — 认证、防注入、密钥管理、登录防护（Turnstile / 限速可调）
 - [分支策略](Branch-Strategy) — Conventional Commits + Squash Merge
 
 ### 生态
