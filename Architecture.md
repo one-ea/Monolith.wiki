@@ -34,13 +34,6 @@ Monolith 采用**前后端完全解耦 + 双适配器**的架构，整套系统�
               │                  │  └─ IObjStorage  │
               │                  │      R2/S3       │
               │                  └─────────────────┘
-              │                           ▲
-              │                           │ MCP Protocol
-              │                  ┌─────────────────┐
-              └──────────────────│   AI Helper     │
-                                 │  (Cursor/Claude)│
-                                 │   Monolith-MCP  │
-                                 └─────────────────┘
 ```
 
 Pages Functions 把 `/api/*` `/cdn/*` `/rss.xml` 反向代理到 Workers，前后端同源消除 CORS。
@@ -55,7 +48,6 @@ Pages Functions 把 `/api/*` `/cdn/*` `/rss.xml` 反向代理到 Workers，前�
 | **前端** | Pages SPA + Functions | `client/src` · `client/functions/api/[[path]].ts` |
 | **后端** | Hono Workers | `server/src/index.ts` · `server/src/storage/` |
 | **持久层** | Drizzle ORM + 适配器 | `server/src/db/schema.ts` · `server/src/migrations/` |
-| **智能层** | Monolith-MCP | [`one-ea/Monolith-MCP`](https://github.com/one-ea/Monolith-MCP) |
 
 ---
 
@@ -110,7 +102,6 @@ Monolith/
 | **数据库** | D1 (默认) / Turso (LibSQL) / PostgreSQL | 三套 schema 同步 |
 | **对象存储** | R2 (默认) / S3 兼容 (AWS/B2/OSS/COS/MinIO) | 出流量 0 元 (R2) |
 | **构建/部署** | Wrangler 4.x · Cloudflare Pages + Workers · GitHub Actions | 一键脚本 + CI 双通道 |
-| **AI 集成** | Monolith-MCP | 30+ 工具，自然语言驱动 |
 
 ---
 

@@ -53,7 +53,6 @@
 - **零冷启动** — 全球 200+ PoP，平均响应 <50ms
 - **无锁定** — 数据库/对象存储双层适配器，可整套迁移
 - **批量导入** — WordPress / Ghost / Hexo / Hugo / Jekyll / Halo 6 平台无损迁入
-- **AI 友好** — 内置 MCP 服务器，支持 Cursor/Claude Desktop/Antigravity 自然语言管理
 - **极致体积** — 客户端首屏 <100KB gzip · Worker bundle <500KB
 - **安全合规** — JWT + 限流 + DOMPurify + SSRF 防护 + GDPR Cookie 同意
 

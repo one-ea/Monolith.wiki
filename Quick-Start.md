@@ -156,4 +156,3 @@ cd server && npx wrangler d1 migrations apply monolith-db --local
 - 改第一篇文章 → [前端指南](Frontend-Guide#新增页面步骤)
 - 加新 API 端点 → [后端指南](Backend-Guide#新增-api-端点)
 - 部署到生产 → [部署指南](Deployment)
-- 接入 AI 助手 → [MCP 集成](MCP-Integration)
