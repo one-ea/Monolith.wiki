@@ -19,9 +19,6 @@
 - [安全设计](Security)
 - [分支策略](Branch-Strategy)
 
-### 生态
-- [MCP 集成](MCP-Integration)
-
 ---
 
 [GitHub 仓库](https://github.com/one-ea/Monolith) · [在线 Demo](https://monolith-client.pages.dev)
