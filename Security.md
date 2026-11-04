@@ -100,6 +100,9 @@ Content-Security-Policy: default-src 'self'; ...
 | `ADMIN_PASSWORD` | `wrangler secret put` | 唯一管理员密码 |
 | `JWT_SECRET` | `wrangler secret put` (≥32B) | JWT 签名 |
 | `REACTION_SALT` | `wrangler secret put` | 反应指纹哈希盐 |
+| `UNLOCK_SECRET` | `wrangler secret put`（可选） | 访问密码解锁 token 的独立签名密钥；缺省时从 `JWT_SECRET` 域分离派生 |
+| `UNLOCK_PBKDF2_ITERATIONS` | Worker Variables（可选） | PBKDF2 迭代次数；默认 120000，Free 计划建议 10000 |
+| `UNLOCK_TTL_HOURS` | Worker Variables（可选） | 解锁凭证有效期，默认 12 小时，范围 1-168 |
 
 > ⚠️ 禁止把 secret 写入 `.env` 提交。`.gitignore` 已屏蔽 `.dev.vars` / `.env*`。
 
@@ -112,10 +115,21 @@ const fingerprint = sha256(`${ip}:${ua}:${REACTION_SALT}`);
 - `REACTION_SALT` 缺失时拒绝接受反应（防匿名指纹推算）
 - 32 字节随机盐，每个项目独立
 
+### 访问密码
+
+- 存储：`content_locks(kind, name, password_hash)`，`kind` 为 `post` / `tag` / `category` / `series`。
+- 哈希：WebCrypto PBKDF2-HMAC-SHA256，随机盐 + 版本化格式 `pbkdf2-sha256$1$iterations$salt$hash`；验证按存储的迭代次数计算。
+- 传输：`POST /api/posts/:slug/unlock` 与 `POST /api/series/:slug/unlock` 只接受 JSON body，密码不进入 query / URL / 日志。
+- 凭证：独立的 HMAC token（`mu1.*`），通过 HttpOnly、Secure、SameSite=Lax、`Path=/api` cookie 下发；token 内含密码哈希指纹，改密后旧凭证立即失效。**不复用后台 JWT**，避免读者 token 获得 `/api/admin/*` 权限；admin JWT 同时校验 `sub` / `scope`。
+- 缓存：401 与已解锁 200 都返回 `Cache-Control: private, no-store` 和 `Vary: Cookie, Authorization`；RSS / sitemap / llms / `.md` 永远匿名，不感知解锁 cookie。
+- 限流：内存 burst + D1 `unlock_attempts` 跨 isolate 计数；IP + 目标 10 次 / 15 分钟，IP 全局 30 次 / 15 分钟，超限 429。
+- 泄露面：公开列表、搜索、RSS、sitemap、`llms.txt`、`llms-full.txt`、`/posts/:slug.md`、系列列表、标签 / 分类计数、评论 / 表情接口默认排除锁定内容。
+- 缓存：锁变更后若配置了 `CLOUDFLARE_ZONE_ID` 与 `CLOUDFLARE_API_TOKEN`，会 best-effort 执行一次 zone purge；未配置时依赖列表 / feed 自身的 TTL 收敛（列表 60s、RSS / sitemap 1h）。
+
 ### 备份保护
 
-- R2 `backups/` 目录通过 `/cdn/backups/*` 路径暴露
-- 强制 JWT 鉴权（仅管理员可下载）
+- `/cdn/:key` 只允许 `uploads/` 前缀；`backups/` 等内部对象不会被匿名读取
+- 备份预览 / 恢复走 `/api/admin/backup/*`，强制 JWT 鉴权
 - 备份文件自动 gzip 压缩
 
 ### 数据库防注入

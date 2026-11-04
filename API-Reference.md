@@ -101,6 +101,29 @@ GET /api/posts?page=1&pageSize=10
 
 文章详情。自动递增 viewCount（异步）。
 
+- 无密码：`Cache-Control: public, max-age=60`。
+- 已设置密码且未解锁：`401`，body 为 `{ "error": "需要密码", "code": "post_locked", "locks": [{ "kind": "post" | "tag" | "category" | "series", "key": "..." }] }`，不返回标题 / 摘要 / 正文，`Cache-Control: private, no-store`。
+- 已解锁：`200`，`Cache-Control: private, no-store`，带 `Vary: Cookie, Authorization`。
+
+### `POST /api/posts/:slug/unlock`
+
+验证文章访问密码。密码只放在 JSON body，禁止 query。
+
+```json
+{ "password": "..." }
+```
+
+响应：
+
+```json
+{ "ok": true, "fullyUnlocked": true, "remaining": 0, "expiresAt": "2026-11-04T12:00:00.000Z" }
+```
+
+- `401 invalid_password`：密码错误。
+- `429 rate_limited`：失败次数过多，带 `Retry-After: 900`。
+- `400 not_locked`：文章没有设置密码。
+- 成功时通过 `Set-Cookie: monolith_unlock=...; Path=/api; HttpOnly; Secure; SameSite=Lax` 下发短时凭证。文章同时命中多把锁时，`fullyUnlocked` 为 `false`，客户端继续提示剩余密码。
+
 ### `GET /api/posts/:slug/related`
 
 相关文章推荐（基于分类/标签）。
@@ -159,7 +182,33 @@ GET /api/posts?page=1&pageSize=10
 
 ### `GET /api/series/:slug`
 
-系列详情含按顺序排列的文章。
+系列详情含按顺序排列的文章。系列设置密码且未解锁时返回 `401 { "code": "series_locked" }`。
+
+### `POST /api/series/:slug/unlock`
+
+验证系列访问密码，成功后可读取该系列列表与系列内文章。
+
+```json
+{ "password": "..." }
+```
+
+---
+
+## 后台 — 访问控制 (`/api/admin/locks`)
+
+### `GET /api/admin/locks`
+
+列出当前设置的锁（不返回密码哈希）。
+
+### `PUT /api/admin/locks`
+
+```json
+{ "kind": "post", "name": "hello-world", "password": "new-password" }
+```
+
+- `kind`：`post` / `tag` / `category` / `series`。
+- `password: null` 或 `""` 移除锁；移除时不要求目标仍存在，便于清理孤儿锁。
+- 设置锁时校验目标存在；密码在服务端用 PBKDF2 哈希后写入 `content_locks`。
 
 ---
 

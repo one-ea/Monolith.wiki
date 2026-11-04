@@ -183,6 +183,35 @@ npx wrangler d1 migrations apply monolith-db --remote
 
 ---
 
+## 访问控制表
+
+访问密码相关数据不在 `posts` 上加列，而是统一放在两张表，避免 SQLite `ALTER TABLE ADD COLUMN` 的非幂等问题：
+
+```sql
+content_locks (
+  kind TEXT NOT NULL,          -- post / tag / category / series
+  name TEXT NOT NULL,          -- slug / 标签名 / 分类名 / 系列 slug
+  password_hash TEXT NOT NULL,
+  created_at TEXT/TIMESTAMPTZ NOT NULL,
+  updated_at TEXT/TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (kind, name)
+);
+
+unlock_attempts (
+  key TEXT NOT NULL,           -- ip:<ip> / post:<slug> / series:<slug>
+  window_start INTEGER NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (key, window_start)
+);
+```
+
+- D1：`0015_access_locks.sql` + `scripts/reconcile-d1-schema.mjs` 幂等创建。
+- Turso / PostgreSQL：`ensureCoreTables()` 内 `CREATE TABLE IF NOT EXISTS`。
+- 查询：`getPostAccess(slug)` 在三个适配器里解析 post/tag/category/series 四类锁；列表 / 搜索 / feed 使用统一的公开可见性谓词排除锁定内容。
+
+---
+
 ## 故障排查
 
 ### Q: Turso 报 `SQLITE_BUSY`
@@ -195,11 +224,11 @@ npx wrangler d1 migrations apply monolith-db --remote
 
 ### Q: R2 上传后 `/cdn/*` 404
 
-确认 Pages Functions 中 `client/functions/cdn/[[path]].ts` 存在并指向正确的 Workers 域。
+确认 Pages Functions 中 `client/functions/cdn/[[path]].ts` 存在并指向正确的 Workers 域。注意 `/cdn` 只允许 `uploads/` 前缀；`backups/` 等内部对象必须走 `/api/admin/backup/*`。
 
 ### Q: 迁移失败：`column already exists`
 
-D1 不支持 `IF NOT EXISTS`，手动编辑迁移 SQL 跳过已存在列，或直接回滚后重做。
+D1 不支持 `IF NOT EXISTS`。先运行 `node ../scripts/reconcile-d1-schema.mjs --remote` 补齐兼容列，再运行 `node ../scripts/repair-d1-migrations.mjs --remote` 补记已生效的迁移，最后重新 `wrangler d1 migrations apply`。
 
 ---
 

@@ -2,7 +2,7 @@
 
 > 本文聚焦 Cloudflare 全栈部署。Turso / PostgreSQL 等替代后端见 [Wiki · 存储适配器](https://github.com/one-ea/Monolith/wiki/Storage-Adapters)。
 
-## 5 分钟速通（已有 Cloudflare 账号 + Node ≥ 20）
+## 5 分钟速通（已有 Cloudflare 账号 + Node ≥ 22）
 
 ```bash
 git clone https://github.com/one-ea/Monolith.git && cd Monolith
@@ -13,7 +13,7 @@ npm run deploy:cloudflare   # 一键全链路
 
 执行成功后访问：
 - 前端：https://&lt;your-pages-project&gt;.pages.dev
-- 后端：https://monolith-server.&lt;subdomain&gt;.workers.dev/api/health → `{"ok":true,...}`
+- 后端：https://monolith-server.&lt;subdomain&gt;.workers.dev/api/health → `{"status":"ok","timestamp":"..."}`
 
 ---
 
@@ -44,8 +44,11 @@ npm run deploy:cloudflare   # 一键全链路
 | **D1 数据库** | Workers & Pages → D1 → Create database | `monolith-db` |
 | **R2 存储桶** | R2 → Create bucket | `monolith-assets` |
 | **Pages 项目** | Workers & Pages → Create → Pages → Direct Upload | `monolith-client` |
+| **Analytics Engine**（可选） | Workers & Pages → Analytics Engine → Create | `monolith_analytics` |
 
 > Pages 项目首次创建可以选 **Direct Upload** 占位空项目，后续脚本会通过 wrangler 推送真实产物。
+
+> **Analytics Engine 说明**：`server/wrangler.toml` 默认带有 `[[analytics_engine_datasets]]` 绑定（`binding = "AE"`、`dataset = "monolith_analytics"`）。首次 `wrangler deploy` 若报 `workers.api.error.no_access_to_analytics_engine [code: 10089]`，表示当前 Cloudflare 账户尚未启用 Analytics Engine；可在 Dashboard 启用/创建数据集后重试。不需要 AE 增强分析时，注释整段 `[[analytics_engine_datasets]]` 即可，`/api/track` 会静默返回 204，不影响正文、评论和其他统计。
 
 #### 1.3 把 D1 ID 填回仓库
 
@@ -63,7 +66,7 @@ migrations_dir = "src/migrations"
 
 | 工具 | 最低版本 | 验证命令 |
 |------|---------|---------|
-| Node.js | ≥ 20 | `node -v` |
+| Node.js | ≥ 22 | `node -v` |
 | npm | ≥ 10 | `npm -v` |
 | Git | 任意 | `git --version` |
 
@@ -118,8 +121,24 @@ $env:REACTION_SALT  = -join ((48..57)+(97..102) | Get-Random -Count 32 | %{ [cha
 | `TURNSTILE_SECRET` | 登录页 Cloudflare Turnstile 人机验证（控制台"安全防护"开启时必需） |
 | `RESEND_API_KEY` | 新评论 / 友链邮件通知（发件人、收件人在控制台"通知与集成"配置） |
 | `CLOUDFLARE_API_TOKEN` | AE 增强分析 GraphQL 查询（需 Account Analytics:Read 权限） |
+| `UNLOCK_SECRET` | 访问密码解锁 token 签名（可选；建议单独设置，未设置时从 `JWT_SECRET` 域分离派生） |
 
 > 基础 secret 也可以在 Cloudflare Dashboard → 对应 Worker → Settings → Variables and Secrets 手动添加，只要在 deploy 脚本前完成即可。
+
+> **访问密码**：首次部署会应用 `0015_access_locks.sql` 创建 `content_locks` / `unlock_attempts`。未设置 `UNLOCK_SECRET` 时会从 `JWT_SECRET` 域分离派生签名密钥；Free 计划建议同时设置 `UNLOCK_PBKDF2_ITERATIONS=10000`，Paid 计划可用默认 120000。
+
+`CLOUDFLARE_ACCOUNT_ID` 不再写死在仓库里。脚本解析顺序：环境变量 → `npx wrangler whoami --json` 的单账户登录态 → 明确报错。OAuth 单账户用户无需配置；多账户或 API Token 模式下请显式设置 32 位十六进制账户 ID：
+
+```bash
+# macOS / Linux
+export CLOUDFLARE_ACCOUNT_ID="<32 位十六进制账户 ID>"
+
+# Windows PowerShell
+$env:CLOUDFLARE_ACCOUNT_ID = "<32 位十六进制账户 ID>"
+
+# Windows CMD
+set "CLOUDFLARE_ACCOUNT_ID=<32 位十六进制账户 ID>"
+```
 
 ### 步骤 4 · 一键部署
 
@@ -131,7 +150,10 @@ npm run deploy:cloudflare
 脚本会按顺序执行：
 
 ```
-==> 应用远程数据库迁移          (drizzle-kit + wrangler d1 execute --remote)
+==> 补齐远程 D1 schema 兼容列      (reconcile，先补旧库缺列)
+==> 检查并修复 D1 迁移记录          (预建库按结构补记，避免 duplicate column)
+==> 应用远程数据库迁移              (wrangler d1 migrations apply --remote)
+==> 复核远程 D1 schema 兼容列       (reconcile，幂等)
 ==> 写入 Backend 的 ADMIN_PASSWORD / JWT_SECRET   (如已 export)
 ==> 部署 Cloudflare Workers 后端  (自动从输出抓 workers.dev URL)
 ==> 写入 Cloudflare Pages 的 API_BASE
@@ -144,12 +166,16 @@ npm run deploy:cloudflare
 `deploy:cloudflare` 的 secret 步骤会用**当前 shell 的明文覆盖**远端值。已上线站点本地没有明文时，走分步链路，业务 secret 全程不被触碰：
 
 ```bash
-cd server && npx wrangler d1 migrations apply monolith-db --remote
+cd server
 node ../scripts/reconcile-d1-schema.mjs --remote
-npm run deploy:server
+node ../scripts/repair-d1-migrations.mjs --remote
+npx wrangler d1 migrations apply monolith-db --remote
+node ../scripts/reconcile-d1-schema.mjs --remote
+npx wrangler deploy
 npx wrangler pages secret put API_BASE --project-name monolith-client --env production   # 交互输入你的 workers.dev URL
+cd ..
 npm run build
-cd ../client && npx wrangler pages deploy dist --project-name monolith-client --branch main --commit-dirty=true
+cd client && npx wrangler pages deploy dist --project-name monolith-client --branch main --commit-dirty=true
 ```
 
 > 前端上传受 `client/public/.assetsignore` 约束：旧格式字体（`.ttf`/`.woff`）不上传，Pages 体积约 2.2MB / 97 个文件。
@@ -187,15 +213,19 @@ curl -X POST https://monolith-server.<your-subdomain>.workers.dev/api/auth/login
 | `--pages-project <name>` | `monolith-client` | Pages 项目名 |
 | `--branch <name>` | `main` | Pages 部署分支（main = production，其余 = preview） |
 | `--api-base <url>` | 自动探测 | 手动指定 Workers URL（用于域名定制场景） |
-| `--skip-migrate` | false | 跳过远程数据库迁移 |
+| `--skip-migrate` | false | 只跳过远程数据库迁移；schema reconcile 仍执行 |
+| `--skip-reconcile` | false | 跳过 D1 schema 兼容列补齐（仅高级排错使用） |
 | `--skip-server` | false | 跳过 Workers 部署 |
 | `--skip-client` | false | 跳过 Pages 前端部署 |
 
 示例：
 
 ```bash
-# 仅重新部署前端（后端无变更时加速）
+# 仅重新部署前端（后端无变更时加速；仍会执行 reconcile）
 npm run deploy:cloudflare -- --skip-migrate --skip-server
+
+# 完全跳过数据库操作（仅在你已手动完成迁移与 reconcile 时使用）
+npm run deploy:cloudflare -- --skip-migrate --skip-reconcile --skip-server
 
 # 部署到 preview 分支
 npm run deploy:cloudflare -- --branch dev
@@ -299,6 +329,40 @@ Service Worker 缓存所致。强制刷新：
 - Chrome / Edge: F12 → Application → Service Workers → Unregister，再 Ctrl+Shift+R
 - 或在 `/admin → 设置 → 缓存` 里点击「清空 PWA 缓存」
 
+### 4.8 部署报 code 10089（Analytics Engine 未启用）
+
+**现象**：`wrangler deploy` 在 Workers 上传阶段失败：
+
+```text
+workers.api.error.no_access_to_analytics_engine [code: 10089]
+```
+
+**根因**：`server/wrangler.toml` 默认声明了 `[[analytics_engine_datasets]]` 绑定，但当前 Cloudflare 账户尚未启用 Analytics Engine（或 API Token 没有对应权限）。
+
+**处理方式二选一**：
+
+1. 在 Cloudflare Dashboard → Workers & Pages → Analytics Engine 启用/创建数据集 `monolith_analytics`，然后重试；
+2. 不需要 AE 增强分析时，注释 `server/wrangler.toml` 中的整段 `[[analytics_engine_datasets]]`，再部署。`/api/track` 会静默返回 204，不影响其他功能。
+
+GitHub Actions 部署同样需要先完成账户级启用；workflow 不会代为开通。
+
+### 4.9 预建库迁移报 `duplicate column: view_count`
+
+**现象**：D1 数据库已提前建好并手工执行过迁移 SQL，但 `d1_migrations` 没有记录；`wrangler d1 migrations apply` 从 0001 重放并在 `0003_add_view_count.sql` 报重复列。
+
+**处理**：
+
+```bash
+cd server
+node ../scripts/reconcile-d1-schema.mjs --remote
+node ../scripts/repair-d1-migrations.mjs --remote --dry-run   # 先看会补记哪些文件
+node ../scripts/repair-d1-migrations.mjs --remote
+npx wrangler d1 migrations apply monolith-db --remote
+node ../scripts/reconcile-d1-schema.mjs --remote
+```
+
+`repair-d1-migrations.mjs` 只对“目标列已存在但迁移未记录”的 `ADD COLUMN` 文件补记；`0002_seed.sql` 在 posts 已有数据时会跳过，避免把种子文章和硬编码 tag 关联写进现有库。
+
 ---
 
 ## 五、手动 wrangler 分步部署（兜底方案）
@@ -306,8 +370,12 @@ Service Worker 缓存所致。强制刷新：
 当一键脚本失败时，可逐步手动执行：
 
 ```bash
-# 1. 远程数据库迁移
-npm -w monolith-server run db:migrate:remote
+# 1. 远程数据库：先补列、补记迁移记录，再 apply，最后复核
+cd server
+node ../scripts/reconcile-d1-schema.mjs --remote
+node ../scripts/repair-d1-migrations.mjs --remote
+npm run db:migrate:remote
+node ../scripts/reconcile-d1-schema.mjs --remote
 
 # 2. 写入 secret
 echo "$ADMIN_PASSWORD" | npx wrangler secret put ADMIN_PASSWORD --name monolith-server
@@ -315,7 +383,7 @@ echo "$JWT_SECRET"     | npx wrangler secret put JWT_SECRET     --name monolith-
 echo "$REACTION_SALT"  | npx wrangler secret put REACTION_SALT  --name monolith-server
 
 # 3. 部署 Workers
-npm -w monolith-server run deploy
+npm run deploy
 # 输出尾部记录 https://monolith-server.<sub>.workers.dev，记下来
 
 # 4. 写入 Pages 的 API_BASE（Production 环境）
@@ -323,7 +391,8 @@ echo "https://monolith-server.<sub>.workers.dev" | \
   npx wrangler pages secret put API_BASE --project-name monolith-client --env production
 
 # 5. 构建 + 发布前端
-npm -w monolith-client run build
+cd ..
+npm run build
 cd client && npx wrangler pages deploy dist \
   --project-name monolith-client --branch main --commit-dirty=true
 ```
