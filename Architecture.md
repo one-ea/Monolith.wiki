@@ -38,7 +38,7 @@ Monolith 采用 **边缘原生 + 前后端解耦 + 统一存储适配器** 架�
 ```text
 Monolith/
 ├── client/                       # React 19 + Vite 8 前端与 Pages Functions
-│   ├── public/                   # 新版裂光石碑 SVG/PNG 图标、_headers、_routes.json、tracker.js
+│   ├── public/                   # Celestial Editorial 三柱石碑 SVG/PNG 图标、_headers、_routes.json、tracker.js
 │   ├── src/
 │   │   ├── components/           # 导航、评论、搜索、石碑控制、Cookie 同意、ui/ 原语
 │   │   ├── hooks/                # 主题、动画等 React Hooks

@@ -8,7 +8,7 @@ Monolith 前端是基于 **React 19 + Vite 8 + TypeScript + Tailwind CSS 4 + Wou
 
 ```text
 client/
-├── public/                 # 裂光石碑 SVG/PNG 品牌资源、_headers、_routes.json、tracker.js
+├── public/                 # Celestial Editorial 三柱石碑 SVG/PNG 品牌资源、_headers、_routes.json、tracker.js
 ├── src/
 │   ├── components/         # navbar、footer、search、comments、reading-controls、
 │   │                       # cookie-consent、admin-gate、turnstile-widget、status-notice、ui/
