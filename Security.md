@@ -1,222 +1,53 @@
-# 🛡️ 安全设计
+# 🛡️ 安全与隐私设计
 
-Monolith 共部署 14 项主动安全加固，覆盖认证、输入、网络、存储、隐私五个层面。
-
-> 与仓库根目录 [SECURITY.md](https://github.com/one-ea/Monolith/blob/main/SECURITY.md) 同步。
+> 与仓库根目录 [SECURITY.md](https://github.com/one-ea/Monolith/blob/main/SECURITY.md) 及 [PRIVACY.md](https://github.com/one-ea/Monolith/blob/main/PRIVACY.md) 保持 100% 同步。
 
 ---
 
-## 1. 认证与会话
+## 1. 认证、会话与访问锁
 
-### JWT 鉴权
-
-- 所有 `/api/admin/*` 路由强制验证 Bearer Token
-- HS256 算法，默认 8 小时过期
-- `JWT_SECRET` 通过 `wrangler secret put` 注入（≥32 字节）
-- 登出时 token 加入黑名单直到自然过期
-
-### 登录限流
-
-- `/api/auth/login` 限制 **5 次 / 15 分钟 / IP**
-- 触发后返回 429，建议 fail2ban 配合阻断
-
-### 单设备登录
-
-新登录会撤销旧 token，防止 token 泄漏后被并行使用。
+- **恒时口令比较**：后台密码与 `MCP_API_TOKEN` 统一使用 `secretEquals`（SHA-256 + UTF-16 码元编码），防时序侧信道与未代理对碰撞。
+- **管理员 JWT**：HS256 签名，前端存于 `localStorage` 的 `monolith_token`；控制台可选 `1 / 7 / 30` 天（服务端限幅 `1–90` 天，默认 7 天）。
+- **登录防护**：`/api/auth/login`（含 `AdminGate`）支持 Cloudflare Turnstile 人机验证；边缘速率限制默认 5 次 / 15 分钟 / IP（控制台可调）。
+- **内容访问锁**：文章 / 标签 / 分类 / 系列密码以 PBKDF2 存储于 `content_locks`，解锁凭证为独立域分离 HMAC `HttpOnly` Cookie（`monolith_unlock`，`Path=/api`，`SameSite=Lax`，默认 12h、`UNLOCK_TTL_HOURS` 可配 `1–168h`），改密即失效；公开列表 / 搜索 / RSS / sitemap / `llms*.txt` 自动排除锁定内容。
+- **状态探测脱敏**：`*-status` 端点均需管理员鉴权，仅返回布尔配置状态与非敏感生效标识，绝不返回真实密钥。
 
 ---
 
-## 2. 输入与输出
+## 2. 输入净化与出站 SSRF 防护
 
-### XSS 防护（双层）
-
-- **前端**: 评论与文章渲染前用 DOMPurify 净化
-- **后端**: Markdown 转 HTML 后再次 DOMPurify 服务器端净化
-- 严格白名单标签 / 属性
-
-### Markdown URI 过滤
-
-阻止 `javascript:`, `data:`, `vbscript:` 等恶意协议链接。仅放行 `http(s)://`, `mailto:`, `tel:`, 站内相对路径。
-
-### SQL 注入防护
-
-- Drizzle ORM 全部参数化查询
-- 禁止 `sql.raw()` 字符串拼接（ESLint 规则强制）
-- 三套 schema 同步避免某后端漏改
-
-### 评论邮箱隔离
-
-- 用户填写的邮箱**只用于头像 Gravatar 哈希**
-- 后台管理界面不展示原邮箱（防泄漏）
-- 仅 OPENAPI 审计日志记录哈希值
+- **XSS 防护**：前台与评论正文经 DOMPurify 净化；Pages Functions 爬虫预渲染（`client/functions/_markdown.ts`）与 `@monolith/seo-core` 使用无 DOM 严格白名单，拦截 `javascript:` / `data:` 及控制字符绕过。
+- **自定义代码注入**：`custom-injection.ts` 仅允许带 `src` 的外部脚本，过滤内联 `<script>` / `<style>` / `<iframe>` / `<form>`，且注入字段不入 `localStorage` 首屏缓存。
+- **SQL 注入防护**：D1 / Turso / PostgreSQL 全量 Drizzle 参数化查询，禁止 `sql.raw()`。
+- **统一出站 SSRF 守卫（`server/src/security/outbound-url.ts`）**：WebDAV 备份、外链图片转存、`triggerWebhook` 与 `/api/admin/test-webhook` 强制 `https:`、禁 URL 内嵌凭据、禁重定向、超时保护并拦截私网/loopback/link-local/元数据网段；正确解码 WHATWG `new URL()` 规范化后的 IPv4-mapped IPv6 十六进制双段形式（如 `[::ffff:7f00:1]`）。
+- **公开表单防滥用**：评论 / 友链 / 留言具备 Honeypot（`_hp`）与可配速率限制（Turnstile 当前仅接入 `/api/auth/login`，公开表单暂未启用时间戳校验）。
 
 ---
 
-## 3. 网络与边缘
+## 3. 网络响应头与真实边界说明
 
-### CORS 严格控制
-
-```typescript
-const allowedOrigins = env.CORS_ALLOWED_ORIGINS?.split(',') ?? [];
-```
-
-- 默认仅允许 Pages 自身域名
-- 自定义域名需显式加入 `CORS_ALLOWED_ORIGINS`
-
-### 安全响应头
-
-`client/functions/_middleware.ts` 与 Workers 双层注入：
-
-```http
-Strict-Transport-Security: max-age=63072000; includeSubDomains; preload
-X-Content-Type-Options: nosniff
-X-Frame-Options: DENY
-Referrer-Policy: strict-origin-when-cross-origin
-Permissions-Policy: camera=(), microphone=(), geolocation=()
-Content-Security-Policy: default-src 'self'; ...
-```
-
-### SSRF 防护
-
-导入器 fetch 前校验目标 IP：
-
-- 拒绝 RFC1918 私网段 (10/8, 172.16/12, 192.168/16)
-- 拒绝 127/8, 169.254/16 (link-local), 224/4 (multicast)
-- 拒绝 localhost / 元数据服务地址
-
-### 速率限制（公开写入）
-
-- 评论：3 次 / 5 分钟 / IP
-- Reaction：10 次 / 1 分钟 / IP+UA
+- **Workers API**：下发 `Strict-Transport-Security`、`X-Content-Type-Options: nosniff`、`Referrer-Policy`、`Permissions-Policy`，`/api/*` 强制 `X-Frame-Options: DENY`（仅 `/cdn/*` 豁免以支持 PDF iframe 嵌入预览）。
+- **Pages 侧**：`_middleware.ts` 补发 `HSTS`，`client/public/_headers` 为静态资源设置 `nosniff`；全站 `Content-Security-Policy` 响应头目前尚未启用（规划中）。
+- **CORS 现状**：Workers 与 Pages Functions 双侧按请求动态反射 `Origin || "*"`（无固定 Origin 白名单；管理鉴权使用 Bearer Token 而非 Cookie，解锁 Cookie 仅限 `Path=/api` + `SameSite=Lax`）。
+- **生产构建**：强制 `sourcemap: false`；`/api/health` 不暴露底层数据库或对象存储服务商。
 
 ---
 
-## 4. 存储与密钥
+## 4. 隐私与合规
 
-### 密钥管理
-
-| 名称 | 来源 | 用途 |
-|------|------|------|
-| `ADMIN_PASSWORD` | `wrangler secret put` | 唯一管理员密码 |
-| `JWT_SECRET` | `wrangler secret put` (≥32B) | JWT 签名 |
-| `REACTION_SALT` | `wrangler secret put` | 反应指纹哈希盐 |
-| `UNLOCK_SECRET` | `wrangler secret put`（可选） | 访问密码解锁 token 的独立签名密钥；缺省时从 `JWT_SECRET` 域分离派生 |
-| `UNLOCK_PBKDF2_ITERATIONS` | Worker Variables（可选） | PBKDF2 迭代次数；默认 120000，Free 计划建议 10000 |
-| `UNLOCK_TTL_HOURS` | Worker Variables（可选） | 解锁凭证有效期，默认 12 小时，范围 1-168 |
-
-> ⚠️ 禁止把 secret 写入 `.env` 提交。`.gitignore` 已屏蔽 `.dev.vars` / `.env*`。
-
-### 反应指纹
-
-```typescript
-const fingerprint = sha256(`${ip}:${ua}:${REACTION_SALT}`);
-```
-
-- `REACTION_SALT` 缺失时拒绝接受反应（防匿名指纹推算）
-- 32 字节随机盐，每个项目独立
-
-### 访问密码
-
-- 存储：`content_locks(kind, name, password_hash)`，`kind` 为 `post` / `tag` / `category` / `series`。
-- 哈希：WebCrypto PBKDF2-HMAC-SHA256，随机盐 + 版本化格式 `pbkdf2-sha256$1$iterations$salt$hash`；验证按存储的迭代次数计算。
-- 传输：`POST /api/posts/:slug/unlock` 与 `POST /api/series/:slug/unlock` 只接受 JSON body，密码不进入 query / URL / 日志。
-- 凭证：独立的 HMAC token（`mu1.*`），通过 HttpOnly、Secure、SameSite=Lax、`Path=/api` cookie 下发；token 内含密码哈希指纹，改密后旧凭证立即失效。**不复用后台 JWT**，避免读者 token 获得 `/api/admin/*` 权限；admin JWT 同时校验 `sub` / `scope`。
-- 缓存：401 与已解锁 200 都返回 `Cache-Control: private, no-store` 和 `Vary: Cookie, Authorization`；RSS / sitemap / llms / `.md` 永远匿名，不感知解锁 cookie。
-- 限流：内存 burst + D1 `unlock_attempts` 跨 isolate 计数；IP + 目标 10 次 / 15 分钟，IP 全局 30 次 / 15 分钟，超限 429。
-- 泄露面：公开列表、搜索、RSS、sitemap、`llms.txt`、`llms-full.txt`、`/posts/:slug.md`、系列列表、标签 / 分类计数、评论 / 表情接口默认排除锁定内容。
-- 缓存：锁变更后若配置了 `CLOUDFLARE_ZONE_ID` 与 `CLOUDFLARE_API_TOKEN`，会 best-effort 执行一次 zone purge；未配置时依赖列表 / feed 自身的 TTL 收敛（列表 60s、RSS / sitemap 1h）。
-
-### 备份保护
-
-- `/cdn/:key` 只允许 `uploads/` 前缀；`backups/` 等内部对象不会被匿名读取
-- 备份预览 / 恢复走 `/api/admin/backup/*`，强制 JWT 鉴权
-- 备份文件自动 gzip 压缩
-
-### 数据库防注入
-
-- 全部使用 Drizzle ORM 参数化
-- 三端 schema 同步（D1/Turso/PostgreSQL）
-- 外键 ON DELETE/UPDATE 模式必须明确指定
+- **评论隐私**：公开 API 剥离 `authorEmail`；头像在浏览器本地以昵称首字渲染，零第三方头像外链请求。
+- **第一方统计 vs 第三方脚本同意**：内置第一方匿名统计（`localStorage` `monolith_vid` + `POST /api/track`，无原始 IP 与跨站 Cookie）默认运行且可在后台关闭；Cookie 同意横幅（`_gdpr_consent`）仅门控勾选需同意的外部第三方脚本，访客可随时在 `/privacy` 点击「重置 Cookie 偏好」撤回。
 
 ---
 
-## 5. 隐私合规
+## 5. 自动化安全扫描与供应链
 
-### Cookie 同意
-
-- 首次访问展示 GDPR 风格同意横幅
-- 拒绝则禁用所有非必要 cookie / localStorage
-- 选择持久化于 `localStorage.cookie_consent`
-
-### 隐私政策
-
-- `/privacy` 路由提供静态隐私政策页
-- 仓库内置 `PRIVACY.md`，Pages 与 GitHub 双渠道公示
-
-### Sourcemap 关闭
-
-生产构建禁用 sourcemap，避免源码暴露：
-
-```ts
-// vite.config.ts
-build: { sourcemap: false }
-```
-
-### 浏览器指纹最小化
-
-- 不部署 Google Analytics / 第三方 tracker
-- 自研 Analytics 仅记录 path / referrer / UA family（不记录精确 UA）
+- **9 项分支必检**（`main` & `dev`）：`Push Boundaries`、`Gitleaks`、`Lint`、`Typecheck`、`Test`、`Build`、`ESLint 安全扫描`、`CodeQL (javascript-typescript)`、`CodeQL (actions)`。
+- **Actions 供应链**：全部工作流 `uses:` 固定完整 commit SHA，设置 `persist-credentials: false`，仓库 `default_workflow_permissions` 收紧为 `read`。
+- **Dependabot**：全部 4 组依赖更新面向 `dev` 分支，合入预览线验证后再晋升 `main`。
 
 ---
 
-## 自动化扫描
+## 报告安全漏洞
 
-### CI 静态扫描
-
-| 工具 | 范围 | 触发 |
-|------|------|------|
-| **CodeQL** | TS/JS 漏洞模式（**extended** 扩展查询集） | push + 每周 |
-| **Gitleaks** | 全历史密钥扫描（CI 必需检查，`.gitleaks.toml` 含 AI 密钥等非提供商模式自定义规则） | push + PR |
-| **Dependabot** | npm 依赖 CVE + 版本更新（minor/patch 自动合并，major 人工审） | 每日 |
-| **ESLint** | 代码安全规则 (no-eval, no-script-url) | push + PR |
-| **Secret scanning + Push protection** | GitHub 原生：推送时拦截密钥 | 实时 |
-
-### 依赖审计
-
-```bash
-npm audit --production
-npm outdated
-```
-
-CI 中失败会阻塞合并（`Lint` / `Typecheck` / `Build` / `Gitleaks` 均为 main 与 dev 分支的必需检查，且强制 review thread 全部 resolved）。
-
----
-
-## 登录防护（控制台可调）
-
-- **Cloudflare Turnstile** — 控制台"安全防护"开启后，登录前必须通过人机验证；服务端经 `siteverify` 校验（网络异常按失败处理，防绕过），未配置 `TURNSTILE_SECRET` 时返回明确的 503 修复指引
-- **JWT 会话时长** — 1 / 7 / 30 天可选，重新登录后按新时长签发
-- **速率限制** — 登录（默认 5 次 / 15 分钟）、友链申请（3 次 / 小时）、留言板（5 次 / 小时）全部控制台可调（服务端 clamp 白名单，15s 缓存）；限流为 isolate 级内存实现，属"尽力而为"，Turnstile 是登录的硬防线
-
-## 凭据边界
-
-真实密钥只通过 Workers secret / CI secret 注入，**永不**写入 D1 settings、仓库、文档或日志；控制台对凭据只做布尔状态检测（`/api/admin/*-status` 端点不返回任何值）。详见 [控制台配置 · 配置与 Secret 的边界](Console-Settings)。
-
----
-
-## 报告漏洞
-
-发现漏洞请按 [SECURITY.md](https://github.com/one-ea/Monolith/blob/main/SECURITY.md) 流程上报：
-
-1. 不要公开 Issue
-2. 通过 GitHub Security Advisories 或仓库联系方式发送
-3. 48 小时内确认 / 7 天评估 / 14-30 天修复 / 30 天披露
-
----
-
-## 延伸阅读
-
-- [SECURITY.md](https://github.com/one-ea/Monolith/blob/main/SECURITY.md) — 仓库官方安全策略
-- [PRIVACY.md](https://github.com/one-ea/Monolith/blob/main/PRIVACY.md) — 隐私政策原文
-- [部署指南 - 密钥配置](Deployment#关键密钥生产) — 生产 secret 注入
-- [后端指南 - 安全要点](Backend-Guide#安全要点) — 代码层落地
+请勿在公开 Issue / PR / Discussions 中披露漏洞细节，请通过 [GitHub Security Advisories](https://github.com/one-ea/Monolith/security/advisories/new) 私密上报。完整 SLA 与范围见 [SECURITY.md](https://github.com/one-ea/Monolith/blob/main/SECURITY.md)。

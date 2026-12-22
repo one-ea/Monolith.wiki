@@ -1,177 +1,72 @@
-# 🌿 分支策略
+# 🌿 分支策略与发版流程
 
-Monolith 采用 `dev → PR → squash merge → main` 单线工作流。
+Monolith 采用 **`feat/* → PR → dev (自动预览) → PR → main (自动生产 + release-please)`** 双环境工作流，全仓仅允许 **Squash Merge**。
 
 ---
 
 ## 分支模型
 
-```
-main      ───●─────●─────────●───────●────────►   (生产唯一)
-              ▲     ▲         ▲       ▲
-              │     │         │       │
-              squash merge (历史扁平)
-              │     │         │       │
-dev       ────●──●──●─●─●──●──●──●─●──●─────►    (日常开发)
-```
-
-| 分支 | 用途 | 保护 |
-|------|------|------|
-| `main` | 生产分支，触发自动部署 | ✅ 禁止直推、必须 PR、必须 squash |
-| `dev` | 日常开发汇总 | 推荐由各 feature 分支汇入 |
-| `feature/*` | 单个功能 / 修复分支 | 完成后向 `dev` 或直接 `main` 开 PR |
-
----
-
-## 标准开发流程
-
-```bash
-# 1. 同步最新 dev
-git checkout dev
-git pull origin dev
-
-# 2. 开发
-# (修改代码，运行 npm run lint)
-
-# 3. 提交（Conventional Commits）
-git add .
-git commit -m "feat(client): 新增标签云组件"
-
-# 4. 推送
-git push origin dev
-
-# 5. 在 GitHub 开 PR: dev → main
-gh pr create --base main --head dev \
-  --title "feat: 标签云组件" \
-  --body "## 变更\n- ..."
-
-# 6. 等待 CI / 主人审核
-
-# 7. 主人合并（squash）
-
-# 8. 本地清理
-git checkout main && git pull
+```text
+feat/* / fix/* / chore/*
+        │
+        ▼ PR (squash merge · 9 项必检)
+       dev  ─────────▶ 自动部署隔离预览站 (dev.monolith-client.pages.dev)
+        │
+        ▼ PR (squash merge · 9 项必检)
+      main  ─────────▶ 自动部署生产站 (monolith-client.pages.dev) + release-please
 ```
 
-> ⚠️ **铁律**: 禁止 `git push origin main`。`pr-flow-guard` skill 会拦截。
-
----
-
-## Conventional Commits
-
-提交信息格式：
-
-```
-<type>(<scope>): <subject>
-```
-
-### Type 类型
-
-| Type | 用途 | 触发版本 |
+| 分支 | 用途 | 保护策略 |
 |------|------|---------|
-| `feat` | 新功能 | minor |
-| `fix` | Bug 修复 | patch |
-| `perf` | 性能优化 | patch |
-| `refactor` | 重构（无功能变化） | patch |
-| `docs` | 文档 | - |
-| `style` | 格式（空格、分号等） | - |
-| `test` | 测试 | - |
-| `build` | 构建系统 / 依赖 | - |
-| `ci` | CI 配置 | - |
-| `chore` | 杂项 | - |
+| **`main`** | 生产分支，唯一正式发版源 | 禁止直推、禁止强推/删除、**9 项必检**、`required_linear_history: true`、`required_conversation_resolution: true` |
+| **`dev`** | 集成分支，自动部署隔离预览站 | 禁止强推/删除、**9 项必检**、`required_linear_history: false`（支持版本对齐 merge）、`required_conversation_resolution: true` |
+| **`feat/*`、`fix/*`、`chore/*`** | 日常开发与修复分支 | 默认提 PR 至 `dev`，合并后自动删除远端分支 |
 
-### Scope 推荐
-
-`client`, `server`, `db`, `storage`, `deploy`, `ci`, `docs`, `security`, `wiki`
-
-### 示例
-
-```
-feat(client): 评论楼层支持 Markdown
-fix(server): 修复 JWT 过期边界 bug
-perf(db): 文章列表查询走索引
-docs(wiki): 重构 API 参考
-chore(deps): 升级 Hono 到 4.6
-```
+> Dependabot 全部 4 组依赖更新 PR 同样默认面向 **`dev`** 分支，经预览线验证后再晋升 `main`。
 
 ---
 
-## Squash Merge 规则
+## 9 项自动化必检（`main` & `dev`）
 
-- **唯一允许**的合并方式
-- PR 标题作为最终 commit message（务必符合 Conventional Commits）
-- 合并后删除源分支保持仓库整洁
-- 历史线性，方便 `git log --oneline` 浏览
-
----
-
-## 版本号管理
-
-遵循 [SemVer 2.0](https://semver.org/lang/zh-CN/)：
-
-```
-MAJOR.MINOR.PATCH
-  │     │     └── 向后兼容的 bug 修复
-  │     └──────── 向后兼容的功能新增
-  └────────────── 不兼容的 API 变更
-```
-
-### 升级时机
-
-- **每次 PR 合并到 main 后** 升 PATCH/MINOR
-- **重大架构变更** 升 MAJOR
-
-### 操作
-
-```bash
-# 在 main 分支
-npm version patch -m "chore(release): v%s"
-git push origin main --tags
-
-# 创建 GitHub Release
-gh release create v0.2.1 --generate-notes
-```
-
-或通过 GitHub Web Releases 页面创建 tag + release notes。
+- `Push Boundaries`（推送白/黑名单与锁文件合规）
+- `Gitleaks`（全历史密钥与连接串扫描）
+- `Lint`（全工作区 ESLint `--max-warnings 0`）
+- `Typecheck`（`client` / `client/functions` / `server` / `packages/seo-core`）
+- `Test`（Vitest 全量单测）
+- `Build`（前端生产构建）
+- `ESLint 安全扫描`（`eslint-plugin-security` + SARIF）
+- `CodeQL (javascript-typescript)`（`security-and-quality`）
+- `CodeQL (actions)`（`security-extended`）
 
 ---
 
-## 分支保护配置
+## Conventional Commits 与自动化发版
 
-`Settings → Branches → main`:
+提交与 PR 标题须遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/v1.0.0/)，由 **`release-please`**（`.github/workflows/release-please.yml`）接管版本号、`CHANGELOG.md`、Git Tag 与 GitHub Release（**禁止手动 `npm version` / `git tag` / `gh release create`**）：
 
-- ✅ Require a pull request before merging
-- ✅ Require approvals: 1 (主人)
-- ✅ Require status checks: `lint`, `deploy-cloudflare` (可选)
-- ✅ Require linear history
-- ✅ Restrict who can push to matching branches: 仅 admins
-- ✅ Allow squash merging only (禁用 merge commit / rebase)
+| Type | 用途 | 版本影响 |
+|------|------|---------|
+| `feat` | 新功能（带 `!` 或 `BREAKING CHANGE:` 为破坏性变更） | Minor（或 Major） |
+| `fix` | Bug 修复 / 安全修复 | Patch |
+| `perf` | 性能优化 | Patch |
+| `refactor` / `docs` / `style` / `test` / `deps` / `build` / `ci` / `chore` | 重构、文档、样式、测试、依赖与维护 | 按配置生成日志 |
+
+> **注意**：`@monolith/seo-core` 当前保持内部独立版本（`2.7.0`），避免发版时因只改包版本而破坏 `npm ci` 锁文件一致性；`monolith`、`monolith-client`、`monolith-server` 随主线统一发版。自 **`v3.0.0`** 起项目采用 `GPL-3.0-only` 协议。
 
 ---
 
-## 紧急修复流程
+## 远端文件准入双条件
 
-生产 bug 紧急修复：
+任何拟推送至远端的文件必须**同时满足**：
+1. **可以开源**：不含任何凭据、个人隐私、私人笔记或未授权专有内容，且与 `GPL-3.0-only` 兼容。
+2. **对自编译、构建、测试、安装或使用有用**：拒绝个人 AI 技能锁文件（`skills-lock.json`）、历史过程快照、非必需第三方机器人配置等。
 
-```bash
-git checkout -b hotfix/critical-bug main
-# 修复
-git commit -m "fix(server): 紧急修复 token 续签崩溃"
-git push origin hotfix/critical-bug
-
-# 直接对 main 开 PR
-gh pr create --base main --head hotfix/critical-bug --title "fix: 紧急 token bug"
-
-# 主人立即审核合并
-# 合并后立即 cherry-pick 到 dev 保持同步
-git checkout dev
-git cherry-pick <commit-sha>
-```
+仓库仅保留 5 个顶层目录（`.github/`、`client/`、`packages/`、`scripts/`、`server/`），合并前务必运行 `npm run check:boundaries`。
 
 ---
 
 ## 延伸阅读
 
-- [部署指南](Deployment) — main 合并后的自动部署链
-- [安全设计](Security#自动化扫描) — CI 阻塞合并的检查项
-- [Conventional Commits 官方](https://www.conventionalcommits.org/zh-hans/)
+- [部署指南](Deployment) — 双环境 `Cloudflare Deploy` 与本机应急命令
+- [安全设计](Security) — 认证、SSRF、隐私与扫描防线
+- [CONTRIBUTING.md](https://github.com/one-ea/Monolith/blob/main/CONTRIBUTING.md) — 完整贡献与自查清单

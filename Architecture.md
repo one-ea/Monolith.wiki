@@ -1,187 +1,117 @@
 # 🏗️ 架构概览
 
-## 设计理念
+Monolith 采用 **边缘原生 + 前后端解耦 + 统一存储适配器** 架构，完整运行在 Cloudflare 全球边缘网络之上。
 
-Monolith 采用**前后端完全解耦 + 双适配器**的架构，整套系统跑在 Cloudflare 全球边缘网络上。
-
-- **零运维** — 没有传统服务器，按请求计费
-- **边缘原生** — 离用户最近的 PoP 处理请求，全球 P50 < 50ms
-- **存储无关** — 数据库与对象存储均通过适配器抽象，可整套迁移
-- **SPA + REST 解耦** — 前端纯静态托管，后端纯 JSON API
+- **零运维** — 无传统常驻服务器，按需弹性扩缩
+- **边缘原生** — Cloudflare 300+ PoPs 全球 Anycast 就近响应
+- **存储可迁移** — `IDatabase` / `IObjectStorage` 统一契约（D1 为一等公民）
+- **同源反向代理** — Pages Functions 将 `/api/*` 与 `/cdn/*` 代理至 Workers，避免跨域 Cookie 限制
 
 ---
 
 ## 系统拓扑
 
+```text
+          ┌────────────────────────────────────────────┐
+          │    Cloudflare Edge Network (300+ PoPs)     │
+          └──────────────────────┬─────────────────────┘
+                                 │
+        ┌────────────────────────┼────────────────────────┐
+        ▼                        ▼                        ▼
+┌──────────────────┐  /api/*  ┌──────────────────┐  ┌──────────────────┐
+│  Pages (SPA)     │ ───────▶ │  Workers (API)   │  │  Object Storage  │
+│  React 19+Vite 8 │  /cdn/*  │  Hono 5 Router   │  │  R2 / S3 /       │
+│  Wouter + PWA    │          │  ├─ Public       │  │  imgbed          │
+│  Pages Functions │  /llms   │  ├─ Admin (JWT / │  │  uploads/*       │
+│  爬虫预渲染/安全头│  /rss    │  │  MCP Token)    │  │  backups/*       │
+└──────────────────┘          │  ├─ Auth / Lock  │  └──────────────────┘
+                              │  ├─ Cron 发布     │           ▲
+                              │  └─ StorageFactory│ ─────────┘
+                              │     D1/Turso/PG  │
+                              └──────────────────┘
 ```
-                    ┌────────────────────────────────────────────┐
-                    │       Cloudflare Edge Network (200+ PoPs)  │
-                    └────────────────────────────────────────────┘
-                                          │
-              ┌───────────────────────────┼───────────────────────────┐
-              ▼                           ▼                           ▼
-     ┌─────────────────┐         ┌─────────────────┐         ┌─────────────────┐
-     │  Pages (SPA)    │         │  Workers (API)  │         │   R2 Bucket     │
-     │  Vite + React   │  /api/* │  Hono Router    │         │  uploads/*      │
-     │  Wouter Routing │ ───────▶│  ├─ Public       │  ◀────▶│  backups/*      │
-     │                 │  /cdn/* │  ├─ Admin (JWT)  │         │                 │
-     │  Pages Functions│         │  ├─ Auth         │         └─────────────────┘
-     │  反向代理        │  /rss   │  └─ Importers    │                  ▲
-     └─────────────────┘         │                  │                  │
-              │                  │  Storage Factory │  ────────────────┘
-              │                  │  ├─ IDatabase    │
-              │                  │  │   D1/Turso/PG │
-              │                  │  └─ IObjStorage  │
-              │                  │      R2/S3       │
-              │                  └─────────────────┘
-```
-
-Pages Functions 把 `/api/*` `/cdn/*` `/rss.xml` 反向代理到 Workers，前后端同源消除 CORS。
 
 ---
 
-## 分层职责
+## 仓库目录结构（5 个顶层目录）
 
-| 层级 | 模块 | 关键路径 |
-|------|------|---------|
-| **边缘网络** | Cloudflare Edge | 200+ PoP，缓存 `Cache-Control: public, s-maxage=60` |
-| **前端** | Pages SPA + Functions | `client/src` · `client/functions/api/[[path]].ts` |
-| **后端** | Hono Workers | `server/src/index.ts` · `server/src/storage/` |
-| **持久层** | Drizzle ORM + 适配器 | `server/src/db/schema.ts` · `server/src/migrations/` |
-
----
-
-## 目录结构
-
-```
+```text
 Monolith/
-├── client/                       # Vite + React SPA
+├── client/                       # React 19 + Vite 8 前端与 Pages Functions
+│   ├── public/                   # 新版裂光石碑 SVG/PNG 图标、_headers、_routes.json、tracker.js
 │   ├── src/
-│   │   ├── components/           # 导航 / 评论 / Reaction / TOC / 主题切换
-│   │   ├── pages/                # 公开页 + admin/* 后台 9 个子页
-│   │   ├── lib/
-│   │   │   ├── api.ts            # REST 客户端
-│   │   │   └── importers/        # WP/Ghost/Hexo/Hugo/Jekyll/Halo
-│   │   └── globals.css           # OKLCH 双主题 CSS 变量
-│   └── functions/
-│       ├── api/[[path]].ts       # 反向代理到 Workers
-│       ├── cdn/[[path]].ts       # R2 静态资源代理
-│       ├── rss.xml.ts            # RSS 透传
-│       └── _middleware.ts        # 安全头注入
+│   │   ├── components/           # 导航、评论、搜索、石碑控制、Cookie 同意、ui/ 原语
+│   │   ├── hooks/                # 主题、动画等 React Hooks
+│   │   ├── lib/                  # API 客户端、主题引擎、注入引擎、导入器、统计
+│   │   ├── pages/                # 公开页 + admin/* 控制台页面
+│   │   └── globals.css           # Tailwind 4 + OKLCH 双轴主题令牌
+│   ├── functions/                # Pages Functions（同源反代、爬虫正文预渲染、RSS/sitemap/llms）
+│   └── test/                     # 前端与 Pages Functions Vitest 用例
 │
-├── server/                       # Hono Workers
-│   └── src/
-│       ├── index.ts              # 60+ 路由 + JWT 中间件 + 安全头
-│       ├── db/
-│       │   ├── schema.ts         # SQLite/D1/Turso schema
-│       │   └── schema-pg.ts      # PostgreSQL schema
-│       ├── migrations/           # 0001 ~ 0006 SQL 迁移
-│       ├── seeds/                # 测试种子
-│       └── storage/
-│           ├── interfaces.ts     # IDatabase / IObjectStorage
-│           ├── factory.ts        # 按 env 选实现
-│           ├── db/{d1,turso,postgres}.ts
-│           └── object/{r2,s3}.ts
+├── server/                       # Hono 5 Workers 后端
+│   ├── src/
+│   │   ├── index.ts              # 路由总入口、鉴权、限流、Webhook、备份、媒体、定时发布
+│   │   ├── analytics/            # Analytics Engine 采集/查询与 UA 解析
+│   │   ├── db/
+│   │   │   ├── schema.ts         # SQLite / D1 / Turso Schema
+│   │   │   └── schema-pg.ts      # PostgreSQL 镜像 Schema
+│   │   ├── migrations/           # 0001_init.sql ~ 0016_performance_indexes.sql
+│   │   ├── seeds/                # 测试种子 SQL
+│   │   ├── security/             # secretEquals、PBKDF2、解锁凭证、admin-auth、outbound-url
+│   │   └── storage/
+│   │       ├── interfaces.ts     # IDatabase / IObjectStorage 接口契约
+│   │       ├── factory.ts        # 按 DB_PROVIDER / STORAGE_PROVIDER 构造适配器
+│   │       ├── db/{d1,turso,postgres}.ts
+│   │       └── object/{r2,s3,imgbed}.ts
+│   ├── test/                     # 后端集成与回归测试
+│   └── wrangler.toml             # 顶层生产配置 + [env.dev] 隔离预览配置
 │
-├── scripts/
-│   └── deploy-cloudflare.mjs     # 一键部署：迁移 → Workers → API_BASE → Pages
+├── packages/
+│   └── seo-core/                 # 零 DOM/Node 共享核心包（SEO/GEO、净化、RSS、修订 Diff；2.7.0）
 │
-└── .github/workflows/            # GitHub Actions CI/CD
-    ├── deploy-cloudflare.yml
-    └── eslint.yml
+├── scripts/                      # 部署、D1 对齐/修复、推送边界与品牌资源校验脚本
+└── .github/                      # 6 个 SHA-pin 工作流、YAML Issue 表单与 PR 模板
 ```
 
 ---
 
-## 技术栈
+## 技术栈（V3）
 
 | 层级 | 选型 | 说明 |
 |------|------|------|
-| **前端** | Vite 6 · React 19 · TypeScript · Wouter · Lucide | Wouter 仅 1.5KB，路由够用 |
-| **后端** | Hono 4 · Cloudflare Workers · Drizzle ORM · JWT | 边缘原生，无 Node 依赖 |
-| **数据库** | D1 (默认) / Turso (LibSQL) / PostgreSQL | 三套 schema 同步 |
-| **对象存储** | R2 (默认) / S3 兼容 (AWS/B2/OSS/COS/MinIO) | 出流量 0 元 (R2) |
-| **构建/部署** | Wrangler 4.x · Cloudflare Pages + Workers · GitHub Actions | 一键脚本 + CI 双通道 |
+| **前端** | React 19 · Vite 8 · TypeScript · Tailwind CSS 4 · Wouter · Base UI | PWA 离线可用，KaTeX / 后台按需懒加载 |
+| **Markdown** | marked 18 · highlight.js · KaTeX · DOMPurify | 业务与爬虫预渲染双路径净化 |
+| **后端** | Hono 5 · Cloudflare Workers · Drizzle ORM | 零 Node 原生模块，全量参数化 SQL |
+| **数据库** | Cloudflare D1（一等公民）/ Turso / PostgreSQL | Schema 同步维护 |
+| **对象存储** | R2（默认）/ S3 兼容 / imgbed 图床 | R2 出流量免费，imgbed 仅承载 `uploads/` |
+| **共享核心** | `@monolith/seo-core` | 浏览器与 Workers 通用纯函数库 |
+| **测试/质量** | Vitest · ESLint 10 (`eslint-plugin-security`) · CodeQL · Gitleaks | 双分支 9 项必检 |
 
 ---
 
-## 关键设计决策
+## 核心工程决策
 
-### 1. 适配器模式（Storage Factory）
+### 1. 存储适配器与 D1 一等公民策略
+路由层仅依赖 `IDatabase` 与 `IObjectStorage`。2026-12 起确立 **Cloudflare D1 为唯一一等公民**（新功能主路径开发与验证）；Turso 与 PostgreSQL 保持维护态（Schema 与接口同步义务不变）。
 
-通过 `IDatabase` / `IObjectStorage` 接口抽象，路由代码零侵入；新增实现只需在 `factory.ts` 增加一个 case 分支：
+### 2. Workers 跨请求隔离红线
+`server/src/storage/factory.ts` 仅使用 `WeakSet<D1Database>` 记录已完成基线校验的 D1 binding，`unlock-token.ts` 仅缓存已解析 `CryptoKey`——**严禁在模块级缓存未决 `Promise` 跨请求复用**，以规避 Cloudflare Workers `handle_cross_request_promise_resolution` 500 故障。
 
-```typescript
-// server/src/storage/factory.ts
-export async function createDatabase(env): Promise<IDatabase> {
-  switch (env.DB_PROVIDER || 'd1') {
-    case 'turso':    return new TursoDatabase(env);
-    case 'postgres': return new PostgresDatabase(env);
-    default:         return new D1Database(env.DB);
-  }
-}
-```
+### 3. Pages Functions 同源代理与爬虫预渲染
+生产环境支持 Service Binding（`env.API`）与 `API_BASE` 回退两种同源代理方式，既让 `HttpOnly` 解锁 Cookie（`Path=/api`）无缝工作，也为搜索引擎/AI 爬虫返回净化后的正文 HTML（带 `Vary: User-Agent`）。
 
-支持组合：Cloudflare 全家桶 (D1+R2)、混合 (Turso+S3)、自托管 (PostgreSQL+MinIO)。
+### 4. 配置分层
+所有行为配置（主题、限速、Turnstile 开关、Webhook URL、SEO、注入片段）进 D1 `settings` 键值表（设置读取短缓存 15s；公开 GET API `max-age=15, s-maxage=60, stale-while-revalidate=30`）；Workers Secrets 仅存凭据与基础设施绑定。
 
-### 2. Pages Functions 反向代理
-
-Vite proxy 仅在开发模式生效，生产环境 Pages 与 Workers 是不同域名。Pages Functions 在前端域同源代理 `/api/*`、`/cdn/*`、`/rss.xml`，彻底绕开 CORS 并统一注入安全头。
-
-### 3. Drizzle ORM 三端同步
-
-每次 schema 变更必须同步到 `schema.ts` (D1/Turso) 与 `schema-pg.ts` (PostgreSQL)，并在三个适配器实现中补齐方法。详见 [drizzle-sync-check 守则](Backend-Guide#drizzle-orm-三端同步)。
-
-### 4. Cron 触发器（每分钟）
-
-`wrangler.toml` 配置 `crons = ["* * * * *"]`，用于：
-- 检查计划发布文章 (`publishAt <= now`)
-- 自动晋升草稿到已发布状态
-
-### 5. 边缘缓存策略
-
-公开 GET API 自动注入 `Cache-Control: public, max-age=15, s-maxage=60, stale-while-revalidate=30`，后台 `/api/admin/*` 跳过缓存，保证管理操作实时。
-
-### 6. Webhook 通知
-
-`WEBHOOK_URLS` 环境变量配置后，文章创建/更新/删除会异步触发 POST 通知，使用 `executionCtx.waitUntil` 不阻塞主响应。
-
-### 7. Monorepo 单脚本部署
-
-`npm run deploy:cloudflare` 串联：远程迁移 → Workers 部署 → 自动识别 workers.dev 域名 → 写入 Pages `API_BASE` → 构建并发布前端。详见 [部署指南](Deployment#推荐方式一键部署最省心)。
-
----
-
-## 数据流示例
-
-### 公开文章访问
-
-```
-浏览器 GET /posts/hello-world
-  → Pages SPA 路由命中 PostPage
-  → fetch('/api/posts/hello-world')
-  → Pages Functions 转发到 Workers
-  → Hono Router → IDatabase.getPostBySlug()
-  → D1 查询 + waitUntil 异步递增 viewCount
-  → JSON 返回（带 Cache-Control 边缘缓存）
-```
-
-### 后台保存文章
-
-```
-浏览器 PUT /api/admin/posts/hello-world (Bearer Token)
-  → Pages Functions 转发
-  → Workers JWT 中间件验证
-  → IDatabase.updatePost() + 可选 createPostVersion()
-  → triggerWebhook('post_updated', payload)  // 异步
-  → 返回 200
-```
+### 5. 双环境自动化发布
+- `dev` 分支推送 → 自动部署隔离预览站 `monolith-server-dev` / `monolith-db-dev` / `dev.monolith-client.pages.dev`
+- `main` 分支推送 → 自动部署生产站（全程不覆盖已配置业务 Secrets），并由 `release-please` 管理语义化版本与 Release。
 
 ---
 
 ## 延伸阅读
 
-- [存储适配器](Storage-Adapters) — 三种数据库与两种对象存储切换详解
-- [后端指南](Backend-Guide) — Hono 路由扩展模式
-- [前端指南](Frontend-Guide) — SPA 结构与组件复用
-- [安全设计](Security) — 14 项安全加固清单
+- [存储适配器](Storage-Adapters) — 数据库与对象存储切换明细
+- [后端指南](Backend-Guide) — Hono 5、迁移与 SSRF 防护
+- [前端指南](Frontend-Guide) — 双轴主题与组件架构
+- [安全设计](Security) — 完整安全与隐私边界

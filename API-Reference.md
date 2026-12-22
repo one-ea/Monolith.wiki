@@ -1,467 +1,98 @@
 # 📡 API 参考
 
-Monolith 后端为纯 REST + JSON，全部路径以 `/api` 前缀。前端 Pages Functions 已在生产环境同源代理。
+Monolith 后端为 Hono 5 构建的 REST + JSON API，全部接口挂载在 Workers 上，生产环境由 Pages Functions 同源反代 `/api/*` 与 `/cdn/*`。
 
 ---
 
 ## 通用约定
 
-### 认证
-
-后台路由需在请求头携带 JWT：
-
-```http
-Authorization: Bearer <token>
-```
-
-Token 通过 `POST /api/auth/login` 获取，默认有效期 8 小时。
-
-### 内容类型
-
-```http
-Content-Type: application/json
-```
-
-文件上传使用 `multipart/form-data`。
-
-### 通用响应
-
-```typescript
-// 成功
-200/201 OK
-{ "data": ... } 或直接对象
-
-// 错误
-4xx/5xx
-{ "error": "message" }
-```
-
-### 分页
-
-```http
-GET /api/posts?page=1&pageSize=10
-```
-
-返回包含 `total` / `page` / `pageSize` 字段。
+- **管理鉴权**：请求头携带 `Authorization: Bearer <token>`（支持 `POST /api/auth/login` 签发的 HS256 JWT，或服务端配置的 `MCP_API_TOKEN` 恒时校验）。
+- **JWT 有效期**：控制台可选 `1 / 7 / 30` 天（默认 `7` 天，服务端限幅 `1–90` 天）。
+- **默认边缘缓存**：公开 `GET /api/*`（未单独设置 `Cache-Control` 时）返回 `Cache-Control: public, max-age=15, s-maxage=60, stale-while-revalidate=30`；`/api/admin/*` 与 `/api/auth/*` 跳过缓存。
+- **内容类型**：JSON 请求/响应使用 `application/json`；文件上传使用 `multipart/form-data`。
 
 ---
 
-## 健康检查
+## 健康检查与边缘信息
 
-### `GET /api/health`
-
-公开。返回服务状态。
-
-```json
-{ "status": "ok", "timestamp": "2026-04-25T00:00:00Z" }
-```
+| 方法 | 路径 | 鉴权 | 说明 |
+|------|------|------|------|
+| `GET` | `/api/health` | 公开 | 返回 `{ status: "ok", timestamp }`（不暴露数据库或存储服务商） |
+| `GET` | `/api/edge` | 公开 | 返回边缘节点 `colo` 信息（不触发数据库初始化） |
 
 ---
 
 ## 认证 (`/api/auth/*`)
 
-### `POST /api/auth/login`
-
-公开。限流 5 次/15 分钟。
-
-```json
-// Request
-{ "password": "your-admin-password" }
-
-// Response
-{ "token": "eyJhbGciOi...", "expiresAt": "2026-04-25T08:00:00Z" }
-```
-
-### `POST /api/auth/logout`
-
-需鉴权。撤销当前 token（加入黑名单直到过期）。
-
-### `GET /api/auth/me`
-
-需鉴权。返回当前会话信息。
+| 方法 | 路径 | 鉴权 | 说明 |
+|------|------|------|------|
+| `POST` | `/api/auth/login` | 公开（限流） | body: `{ password, turnstile_token? }` → `{ token }`；默认 5 次 / 15 分钟 / IP，启用 Turnstile 后未传或校验失败返回 `400 turnstile_required` / `403 turnstile_invalid` / `503 turnstile_secret_missing` |
+| `GET` | `/api/auth/me` | Bearer | 返回 `{ authenticated: true, user: "admin" }` 或 `{ authenticated: false }` |
 
 ---
 
-## 公开 — 文章 (`/api/posts/*`)
+## 公开内容与互动
 
-### `GET /api/posts`
-
-列表。支持过滤参数：
-
-| 参数 | 类型 | 说明 |
+| 方法 | 路径 | 说明 |
 |------|------|------|
-| `page` | int | 页码，默认 1 |
-| `pageSize` | int | 每页数量，默认 10，最大 50 |
-| `category` | string | 按分类 slug 过滤 |
-| `tag` | string | 按标签过滤 |
-| `series` | string | 按系列 slug 过滤 |
-| `q` | string | 全文搜索 |
-
-### `GET /api/posts/:slug`
-
-文章详情。自动递增 viewCount（异步）。
-
-- 无密码：`Cache-Control: public, max-age=60`。
-- 已设置密码且未解锁：`401`，body 为 `{ "error": "需要密码", "code": "post_locked", "locks": [{ "kind": "post" | "tag" | "category" | "series", "key": "..." }] }`，不返回标题 / 摘要 / 正文，`Cache-Control: private, no-store`。
-- 已解锁：`200`，`Cache-Control: private, no-store`，带 `Vary: Cookie, Authorization`。
-
-### `POST /api/posts/:slug/unlock`
-
-验证文章访问密码。密码只放在 JSON body，禁止 query。
-
-```json
-{ "password": "..." }
-```
-
-响应：
-
-```json
-{ "ok": true, "fullyUnlocked": true, "remaining": 0, "expiresAt": "2026-11-04T12:00:00.000Z" }
-```
-
-- `401 invalid_password`：密码错误。
-- `429 rate_limited`：失败次数过多，带 `Retry-After: 900`。
-- `400 not_locked`：文章没有设置密码。
-- 成功时通过 `Set-Cookie: monolith_unlock=...; Path=/api; HttpOnly; Secure; SameSite=Lax` 下发短时凭证。文章同时命中多把锁时，`fullyUnlocked` 为 `false`，客户端继续提示剩余密码。
-
-### `GET /api/posts/:slug/related`
-
-相关文章推荐（基于分类/标签）。
-
-### `POST /api/posts/:slug/reactions`
-
-提交反应。限流，使用 IP+UA+REACTION_SALT 指纹去重。
-
-```json
-{ "type": "heart" }  // heart / like / wow / sad / angry
-```
-
-### `GET /api/posts/:slug/reactions`
-
-获取反应统计。
-
-```json
-{ "heart": 12, "like": 5, "wow": 2 }
-```
+| `GET` | `/api/posts` | 公开文章列表（分页、分类、标签、系列过滤；自动排除锁定内容） |
+| `GET` | `/api/posts/:slug` | 文章详情；锁定且未解锁时返回 `401 post_locked`（`private, no-store`）；爬虫或带 `X-Monolith-Prerender: 1` 头不计浏览量 |
+| `POST` | `/api/posts/:slug/unlock` | 校验文章/标签/分类/系列锁密码（仅接受 JSON body），成功下发域分离 HMAC `HttpOnly` Cookie（`monolith_unlock`，`Path=/api`，`SameSite=Lax`，默认 12h） |
+| `GET` | `/api/posts/:slug/revisions` | 公开修订历史列表（不含旧正文，最多 50 版，隐藏草稿与锁定文章） |
+| `GET` | `/api/posts/:slug/revisions/:id` | 公开修订段落级 Diff |
+| `GET` / `POST` | `/api/posts/:slug/reactions` | 获取 / 切换轻互动表情（`like` / `heart` / `celebrate` / `think`；`REACTION_SALT` 加盐哈希去重） |
+| `GET` / `POST` | `/api/posts/:slug/comments` | 获取已审核评论（剥离 `authorEmail`）/ 提交评论（访客进入待审核；管理员带有效 Bearer 直发；含 `_hp` 蜜罐与限流） |
+| `GET` | `/api/search?q=...&limit=10` | 全文与标签搜索（匹配标题/摘要/正文/分类/标签，带高亮 `snippet`） |
+| `GET` | `/api/categories` · `/api/tags` · `/api/series` | 公开分类、标签、专栏系列列表 |
+| `GET` / `POST` | `/api/series/:slug` · `/api/series/:slug/unlock` | 系列详情与解锁 |
+| `GET` | `/api/pages` · `/api/pages/:slug` | 独立页面导航列表与详情 |
+| `GET` / `POST` | `/api/friends` | 公开友链列表与申请（默认 3 次 / 小时 / IP） |
+| `GET` / `POST` | `/api/guestbook` | 公开留言列表（剥离邮箱）与提交（默认 5 次 / 小时 / IP + `_hp` 蜜罐） |
+| `GET` | `/api/settings/public` | 公开站点设置（白名单归一化，绝不返回凭据） |
+| `POST` | `/api/track` | 内置第一方匿名统计上报（AE 不可用时静默返回 `204`） |
 
 ---
 
-## 公开 — 评论 (`/api/comments/*`)
+## SEO / Feed / AI 接口
 
-### `GET /api/posts/:slug/comments`
+由 Pages Functions 同源代理，保留公开 Pages origin（不泄漏 `workers.dev`）：
 
-文章评论列表（已审核）。
-
-### `POST /api/posts/:slug/comments`
-
-提交评论。限流。匿名邮箱后台不可见（隐私加固）。
-
-```json
-{
-  "author": "匿名",
-  "email": "optional@example.com",
-  "content": "**Markdown** 支持"
-}
-```
+| 路径 | 说明 |
+|------|------|
+| `/sitemap.xml` | 站点地图（排除草稿与锁定内容） |
+| `/robots.txt` | 爬虫协议（支持控制台白名单追加规则） |
+| `/rss.xml` | 全文 RSS 2.0（带 `<content:encoded>`，自动排除锁定文章） |
+| `/llms.txt` · `/llms-full.txt` | AI / Agent 友好站点索引与全文（受 `llms_enabled` 开关控制） |
+| `/posts/:slug.md` | 文章纯 Markdown 输出（排除草稿与锁定内容） |
+| `/indexnow-key.txt` | IndexNow 域名验证密钥端点 |
 
 ---
 
-## 公开 — 分类与系列
+## 管理后台 (`/api/admin/*`)
 
-### `GET /api/categories`
+全部端点强制经过 `authenticateAdminBearer` 中间件（`JWT_SECRET` HS256 或 `MCP_API_TOKEN` 恒时校验）：
 
-全部分类。
-
-### `GET /api/categories/:slug`
-
-分类详情含文章列表。
-
-### `GET /api/series`
-
-全部系列（合集）。
-
-### `GET /api/series/:slug`
-
-系列详情含按顺序排列的文章。系列设置密码且未解锁时返回 `401 { "code": "series_locked" }`。
-
-### `POST /api/series/:slug/unlock`
-
-验证系列访问密码，成功后可读取该系列列表与系列内文章。
-
-```json
-{ "password": "..." }
-```
+| 分组 | 关键路由 |
+|------|---------|
+| **文章与批量** | `GET/POST /api/admin/posts`、`GET/PUT/DELETE /api/admin/posts/:slug`、恢复、历史版本、批量发布/取消/置顶/删除、6 平台导入 `POST /api/admin/import` |
+| **外链图片转存** | `POST /api/admin/posts/:slug/localize-images`、`POST /api/admin/localize-all-images`（走 `outbound-url.ts` HTTPS-only + SSRF 拦截） |
+| **分类 / 标签 / 系列 / 页面** | `/api/admin/categories`、`/api/admin/tags`、`/api/admin/series`、`/api/admin/pages` CRUD |
+| **互动审核** | `/api/admin/comments`（审核通过/回复/删除）、`/api/admin/friends`、`/api/admin/guestbook` |
+| **访问控制锁** | `GET/PUT /api/admin/locks`（`kind`: `post` / `tag` / `category` / `series`，密码 PBKDF2 存储） |
+| **媒体资产** | `GET /api/admin/media`、`POST /api/admin/media/upload`、`DELETE /api/admin/media/:key`（仅允许 `uploads/`） |
+| **备份与恢复** | `/api/admin/backup/*`（JSON / R2-S3 / WebDAV；WebDAV 强制 `outbound-url.ts` 校验） |
+| **分析与状态探测** | `/api/admin/analytics/*`、`/api/admin/ae-status`、`/api/admin/integration-status`（仅返回布尔状态与非敏感生效标识） |
+| **站点设置与测试** | `GET/PUT /api/admin/settings`（全量合并语义）、`POST /api/admin/test-webhook`（HTTPS-only + SSRF 守卫 + 禁止重定向） |
 
 ---
 
-## 后台 — 访问控制 (`/api/admin/locks`)
+## 静态媒体 (`/cdn/*`)
 
-### `GET /api/admin/locks`
-
-列出当前设置的锁（不返回密码哈希）。
-
-### `PUT /api/admin/locks`
-
-```json
-{ "kind": "post", "name": "hello-world", "password": "new-password" }
-```
-
-- `kind`：`post` / `tag` / `category` / `series`。
-- `password: null` 或 `""` 移除锁；移除时不要求目标仍存在，便于清理孤儿锁。
-- 设置锁时校验目标存在；密码在服务端用 PBKDF2 哈希后写入 `content_locks`。
+- `GET /cdn/uploads/:filename` — 对象存储代理（仅允许 `uploads/` 前缀；`X-Frame-Options` 豁免以支持文章内 PDF iframe 预览）。
+- `backups/` 等内部对象拒绝匿名 `/cdn/*` 读取。
 
 ---
 
-## 公开 — 静态页
+## 常见状态码
 
-### `GET /api/pages/:slug`
-
-静态页（如 `/about`、`/privacy`）。
-
----
-
-## 公开 — RSS / Sitemap
-
-### `GET /rss.xml`
-
-RSS 2.0 订阅源。边缘缓存 5 分钟。
-
-### `GET /sitemap.xml`
-
-站点地图。包含全部已发布文章 + 静态页。
-
----
-
-## 后台 — 文章管理 (`/api/admin/posts/*`)
-
-> 全部需 `Authorization: Bearer <token>`。
-
-### `GET /api/admin/posts`
-
-管理后台文章列表（含草稿/计划发布）。
-
-### `POST /api/admin/posts`
-
-创建文章。
-
-```json
-{
-  "slug": "hello-world",
-  "title": "你好世界",
-  "content": "Markdown 内容",
-  "status": "draft",       // draft | scheduled | published
-  "publishAt": null,        // ISO 8601, 仅 scheduled
-  "categoryIds": [1, 2],
-  "tagIds": [3],
-  "seriesId": null,
-  "isPinned": false
-}
-```
-
-### `GET /api/admin/posts/:slug`
-
-含完整字段（草稿/计划/统计数据）。
-
-### `PUT /api/admin/posts/:slug`
-
-更新。自动创建版本快照（用于历史回滚）。
-
-### `DELETE /api/admin/posts/:slug`
-
-软删除。
-
-### `POST /api/admin/posts/:slug/restore`
-
-从软删除恢复。
-
-### `GET /api/admin/posts/:slug/versions`
-
-历史版本列表。
-
-### `POST /api/admin/posts/:slug/versions/:versionId/restore`
-
-恢复到指定版本。
-
-### `POST /api/admin/posts/:slug/localize-images`
-
-抓取文章中的远程图片，下载到 R2 并替换 URL（防外链失效）。
-
----
-
-## 后台 — 批量操作
-
-### `POST /api/admin/posts/batch`
-
-```json
-{
-  "action": "publish",  // publish | unpublish | delete | pin | unpin
-  "slugs": ["hello", "world"]
-}
-```
-
-### `POST /api/admin/import`
-
-批量导入。Body 为统一的 `ImportPayload` 格式（前端 importer 输出）。
-
-```json
-{
-  "posts": [...],
-  "categories": [...],
-  "tags": [...],
-  "attachments": [...]
-}
-```
-
-支持来源: WordPress / Ghost / Hexo / Hugo / Jekyll / Halo。
-
----
-
-## 后台 — 分类 / 标签 / 系列
-
-### `GET / POST / PUT / DELETE /api/admin/categories[/:id]`
-
-分类 CRUD。
-
-### `GET / POST / PUT / DELETE /api/admin/tags[/:id]`
-
-标签 CRUD。
-
-### `GET / POST / PUT / DELETE /api/admin/series[/:id]`
-
-系列 CRUD。
-
----
-
-## 后台 — 评论审核 (`/api/admin/comments/*`)
-
-### `GET /api/admin/comments`
-
-待审核 + 已审核列表。
-
-### `PUT /api/admin/comments/:id`
-
-通过 / 拒绝。
-
-```json
-{ "status": "approved" }  // approved | rejected | pending
-```
-
-### `DELETE /api/admin/comments/:id`
-
-删除。
-
----
-
-## 后台 — 媒体 (`/api/admin/media/*`)
-
-### `GET /api/admin/media`
-
-R2 文件列表。
-
-### `POST /api/admin/media/upload`
-
-上传。`multipart/form-data`。
-
-```http
-POST /api/admin/media/upload
-Content-Type: multipart/form-data
-
-file: <binary>
-```
-
-返回:
-
-```json
-{ "key": "uploads/...", "url": "/cdn/uploads/..." }
-```
-
-### `DELETE /api/admin/media/:key`
-
-删除文件。
-
----
-
-## 后台 — 静态页 (`/api/admin/pages/*`)
-
-### `GET / POST / PUT / DELETE /api/admin/pages[/:slug]`
-
-CRUD 操作。`publish` 字段控制是否对公开 `/api/pages/:slug` 暴露。
-
----
-
-## 后台 — 备份 / 恢复
-
-### `POST /api/admin/backup`
-
-导出全站数据 + 媒体清单为 JSON，并写入 R2 `backups/`。
-
-```json
-{ "key": "backups/2026-04-25.json", "size": 123456 }
-```
-
-### `POST /api/admin/restore`
-
-从备份 JSON 恢复（覆盖现有数据，谨慎）。
-
-### `POST /api/admin/r2-restore`
-
-仅从 R2 备份重新导入媒体清单（不动数据库）。
-
----
-
-## 后台 — 数据分析
-
-### `GET /api/admin/analytics/overview`
-
-总览：浏览量 / 评论 / 反应趋势。
-
-### `GET /api/admin/analytics/posts`
-
-文章维度统计（按 viewCount 排序）。
-
-### `GET /api/admin/analytics/referrers`
-
-引荐源 Top N。
-
----
-
-## 后台 — 系统设置
-
-### `GET / PUT /api/admin/settings`
-
-站点配置（标题、描述、社交链接、Logo 等）。
-
----
-
-## 静态资源 (`/cdn/*`)
-
-### `GET /cdn/uploads/:filename`
-
-R2 反向代理。1 年强缓存。`immutable`。
-
-### `GET /cdn/backups/:filename`
-
-需鉴权。备份文件下载。
-
----
-
-## 错误码
-
-| 状态 | 含义 | 常见原因 |
-|------|------|---------|
-| 400 | Bad Request | 参数缺失/格式错 |
-| 401 | Unauthorized | 缺 token / token 过期 |
-| 403 | Forbidden | 权限不足 |
-| 404 | Not Found | 资源不存在 |
-| 409 | Conflict | slug 重复 |
-| 413 | Payload Too Large | 上传文件超限 |
-| 429 | Too Many Requests | 触发限流 |
-| 500 | Internal Server Error | 服务器异常 |
-
----
-
-## 延伸阅读
-
-- [后端指南](Backend-Guide#新增-api-端点) — 如何扩展端点
-- [安全设计](Security#输入与输出) — 净化与限流策略
-- [前端指南](Frontend-Guide#api-调用) — 客户端调用示例
+`400` 参数无效/缺少 Turnstile · `401` 未认证/内容已锁定 · `403` 禁止/人机校验失败 · `404` 不存在 · `409` slug 冲突 · `413` 文件超限 · `429` 触发速率限制 · `500` 服务异常 · `503` 认证/Turnstile Secret 未配置。

@@ -1,297 +1,79 @@
 # ⚙️ 后端指南
 
-Hono + Cloudflare Workers + Drizzle ORM。
+Monolith 后端基于 **Hono 5 + Cloudflare Workers + Drizzle ORM**，零 Node 原生模块依赖。
 
 ---
 
 ## 目录结构
 
-```
-server/
-└── src/
-    ├── index.ts                # 主入口，60+ 路由
-    ├── db/
-    │   ├── schema.ts           # SQLite/D1/Turso schema
-    │   └── schema-pg.ts        # PostgreSQL schema (镜像)
-    ├── migrations/             # Drizzle 生成的 SQL 迁移
-    │   ├── 0001_init.sql
-    │   ├── 0002_add_categories.sql
-    │   └── ...
-    ├── seeds/                  # 测试数据生成器
-    ├── storage/
-    │   ├── interfaces.ts       # IDatabase / IObjectStorage
-    │   ├── factory.ts          # 按 env 实例化
-    │   ├── db/
-    │   │   ├── d1.ts
-    │   │   ├── turso.ts
-    │   │   └── postgres.ts
-    │   └── object/
-    │       ├── r2.ts
-    │       └── s3.ts
-    ├── middleware/             # JWT / 限流 / CORS
-    ├── lib/                    # Markdown 净化 / Webhook / Reaction
-    └── routes/                 # 大型路由模块拆分（如 importers）
+```text
+server/src/
+├── index.ts                  # 主入口、中间件、全部公开/管理 API 与 scheduled Cron
+├── analytics/                # AE 采集/查询、insights 与 UA 解析
+├── db/
+│   ├── schema.ts             # SQLite / D1 / Turso Schema
+│   └── schema-pg.ts          # PostgreSQL 镜像 Schema
+├── migrations/               # 0001_init.sql ~ 0016_performance_indexes.sql（显式手工 SQL）
+├── seeds/                    # 本地测试种子（seed_test_posts.sql）
+├── security/
+│   ├── admin-auth.ts         # Bearer 鉴权（MCP_API_TOKEN 恒时校验 / HS256 JWT）
+│   ├── outbound-url.ts       # 统一 SSRF 守卫（WebDAV / 图片转存 / Webhook）
+│   ├── password.ts           # PBKDF2 密码哈希与指纹
+│   ├── secret-compare.ts     # secretEquals（SHA-256 + UTF-16 码元恒时比较）
+│   └── unlock-token.ts       # 域分离 HMAC 访问锁凭证
+├── comment-notifications.ts  # 评论回复邮件模板与通知判断
+├── comment-reply-errors.ts   # 评论错误响应映射
+├── public-comment-input.ts   # 公开评论参数校验
+└── storage/
+    ├── interfaces.ts         # IDatabase / IObjectStorage
+    ├── factory.ts            # 按环境变量创建适配器（WeakSet 缓存已验证 D1）
+    ├── db/{d1,turso,postgres}.ts
+    └── object/{r2,s3,imgbed}.ts
 ```
 
 ---
 
-## 路由规范
+## 开发红线（必须遵守）
 
-### 命名规则
+### 1. Cloudflare Workers 跨请求隔离
+- **严禁在模块级 `Map` / `WeakMap` 中缓存未完成的 `Promise` 跨请求复用**：Workers 运行时会抛出 `handle_cross_request_promise_resolution` 500 故障。
+- 正确做法：仅缓存已完成的状态标记（如 `factory.ts` 中的 `WeakSet<D1Database>`）或已解析的值（如 `unlock-token.ts` 中的 `Map<string, CryptoKey>`）。
 
-| 前缀 | 用途 | 鉴权 | 缓存 |
-|------|------|------|------|
-| `/api/*` (GET) | 公开数据读取 | 否 | 边缘缓存 |
-| `/api/*` (POST) | 公开写入（评论/反应） | 限流 | 否 |
-| `/api/admin/*` | 后台管理 | JWT 必须 | 否 |
-| `/api/auth/*` | 登录/登出/token 刷新 | 限流 | 否 |
-| `/cdn/*` | R2 静态资源 | 否 | 1 年强缓存 |
-| `/rss.xml` | RSS 订阅 | 否 | 5 分钟边缘缓存 |
+### 2. 三适配器同步与显式 SQL 迁移
+- Cloudflare D1 是一等公民，但涉及 `server/src/db/schema.ts`、`IDatabase` 或 `IObjectStorage` 行为的改动，**必须同步** `schema-pg.ts` 及 D1 / Turso / PostgreSQL、R2 / S3 / imgbed 适配器。
+- **仓库无 `db:generate` / `drizzle.config.ts`**：正式迁移在 `server/src/migrations/` 按编号手工编写并人工审核（新增列必须带 `DEFAULT` 值），同步更新 `scripts/reconcile-d1-schema.mjs` 的幂等补齐逻辑，并实测 `npm run db:migrate:local && npm run db:reconcile:local`。
+- 全量使用 Drizzle 参数化 API，严禁 `sql.raw()` 或字符串拼接 SQL。
 
-### 中间件顺序
+### 3. 统一出站 SSRF 防护（`outbound-url.ts`）
+所有服务端出站 `fetch`（WebDAV 备份、外链图片转存、`triggerWebhook`、`/api/admin/test-webhook`）必须经 `server/src/security/outbound-url.ts` 校验：
+- 仅允许 `https:` 协议、禁止 URL 内嵌 `username:password`
+- 拒绝 `localhost`、`127/8`、RFC1918 私网、CGNAT `100.64/10`、`169.254/16` 元数据、`[::1]`、`fc/fd/fe80/ff` IPv6 私网
+- 正确解码 WHATWG `new URL()` 规范化后的 **IPv4-mapped IPv6 十六进制双段形式**（如 `[::ffff:7f00:1]`）
+- 强制 `redirect: "manual"`（拒绝重定向或逐跳重校验）并设置超时（`AbortController` 10s）
 
-```typescript
-app.use('*', corsMiddleware);
-app.use('*', securityHeadersMiddleware);
-app.use('*', loggerMiddleware);
-app.use('/api/admin/*', jwtMiddleware);
-app.use('/api/auth/login', rateLimitMiddleware(5, '15m'));
-```
-
----
-
-## 新增 API 端点
-
-### 公开 GET
-
-```typescript
-app.get('/api/tags/:name', async (c) => {
-  const db = await createDatabase(c.env);
-  const posts = await db.listPostsByTag(c.req.param('name'));
-
-  c.header('Cache-Control', 'public, max-age=15, s-maxage=60, stale-while-revalidate=30');
-  return c.json({ posts });
-});
-```
-
-### 后台写入
-
-```typescript
-app.post('/api/admin/tags', async (c) => {
-  // JWT 中间件已自动验证
-  const body = await c.req.json();
-  const db = await createDatabase(c.env);
-  const tag = await db.createTag(body);
-
-  // 触发 Webhook 异步通知
-  c.executionCtx.waitUntil(
-    triggerWebhook(c.env, 'tag_created', { tag })
-  );
-
-  return c.json(tag, 201);
-});
-```
+### 4. 恒时比较与零 Node 原生模块
+- 管理员密码、访问锁与 `MCP_API_TOKEN` 统一使用 `secretEquals`（SHA-256 + UTF-16 码元编码），禁止裸 `===`。
+- 禁止引入 `fs` / `path` / `node:crypto` 等 Node 原生模块，统一使用 Web Crypto 与 Web Fetch API。
+- 独立 I/O 优先并发（`Promise.all`）；异步副作用走 `c.executionCtx.waitUntil(...)`。
 
 ---
 
-## Drizzle ORM 三端同步
+## 定时任务与通知
 
-> ⚠️ **铁律**: 任何 schema 变更必须同时更新 D1/Turso/PostgreSQL 三端。
-
-### 工作流
-
-```bash
-# 1. 修改 server/src/db/schema.ts
-vim server/src/db/schema.ts
-
-# 2. 生成迁移 SQL
-cd server
-npm run db:generate
-# 输出: server/migrations/000X_xxx.sql
-
-# 3. 人工审核 SQL
-#    检查项:
-#    - 新增列必须有 DEFAULT 值
-#    - 外键 ON DELETE/ON UPDATE 模式明确
-#    - 禁止 sql.raw() 拼接，必须参数化
-
-# 4. 同步 schema-pg.ts (镜像 schema.ts 改动)
-
-# 5. 同步三个适配器实现
-#    - storage/db/d1.ts
-#    - storage/db/turso.ts
-#    - storage/db/postgres.ts
-
-# 6. 应用本地迁移
-npx wrangler d1 migrations apply monolith-db --local
-
-# 7. 测试通过后应用生产
-npx wrangler d1 migrations apply monolith-db --remote
-```
-
-`drizzle-sync-check` skill 会在编辑 `schema.ts` 时自动触发同步检查。
-
-### 查询模式
-
-只选必要列，避免 `select().from()`：
-
-```typescript
-// ❌ 全表扫
-const posts = await db.select().from(postsTable);
-
-// ✅ 投影
-const posts = await db
-  .select({ id: postsTable.id, title: postsTable.title })
-  .from(postsTable)
-  .limit(20);
-```
-
-并发查询用 `db.batch([...])`：
-
-```typescript
-const [posts, categories] = await db.batch([
-  db.select().from(postsTable).limit(10),
-  db.select().from(categoriesTable),
-]);
-```
+- `server/wrangler.toml` 配置每分钟 Cron（`crons = ["* * * * *"]`），由 `scheduled` handler 自动发布到期的定时文章。
+- `triggerWebhook` 与 Resend 邮件通知均为异步 `waitUntil` 发送，失败仅记录日志不阻塞主业务响应。
+- 公开端点的速率限制规则（登录 5/15m、友链 3/1h、留言 5/1h、评论 3/5m）从 D1 `settings` 读取并做 15 秒短缓存。
 
 ---
 
-## R2 文件上传
+## 测试约定
 
-```typescript
-app.post('/api/admin/media/upload', async (c) => {
-  const file = await c.req.formData().then(fd => fd.get('file') as File);
-  const key = `uploads/${Date.now()}-${crypto.randomUUID()}.${ext(file.name)}`;
-
-  const storage = createObjectStorage(c.env);
-  await storage.put(key, await file.arrayBuffer(), {
-    httpMetadata: {
-      contentType: file.type,
-      cacheControl: 'public, max-age=31536000, immutable',
-    },
-  });
-
-  return c.json({ url: `/cdn/${key}` });
-});
-```
-
----
-
-## Webhook 通知
-
-`WEBHOOK_URLS` 环境变量配置后，关键事件会异步触发 POST：
-
-```typescript
-import { triggerWebhook } from './lib/webhook';
-
-c.executionCtx.waitUntil(
-  triggerWebhook(c.env, 'post_published', {
-    slug: post.slug,
-    title: post.title,
-    publishedAt: post.publishedAt,
-  })
-);
-```
-
-支持事件: `post_created`, `post_updated`, `post_deleted`, `post_published`, `comment_created`。
-
----
-
-## Cron 定时任务
-
-`server/wrangler.toml`:
-
-```toml
-[triggers]
-crons = ["* * * * *"]  # 每分钟
-```
-
-`server/src/index.ts` 暴露 `scheduled` handler：
-
-```typescript
-export default {
-  fetch: app.fetch,
-  async scheduled(_event, env, ctx) {
-    ctx.waitUntil(publishScheduledPosts(env));
-  },
-};
-```
-
-`publishScheduledPosts` 检查 `posts.publishAt <= now() AND status = 'scheduled'`，自动晋升为 `published` 并触发 webhook。
-
----
-
-## Reaction 防刷
-
-`/api/posts/:slug/reactions` 接收用户反应：
-
-```typescript
-const fingerprint = await sha256(
-  `${c.req.header('cf-connecting-ip')}:${ua}:${env.REACTION_SALT}`
-);
-// 用 fingerprint 作为唯一索引，避免同人重复点
-```
-
-`REACTION_SALT` 必须配置，否则匿名指纹可被预测推算。
-
----
-
-## 安全要点
-
-| 风险 | 防护 |
-|------|------|
-| SQL 注入 | Drizzle 参数化，禁用 `sql.raw()` |
-| XSS | DOMPurify 双层净化（前后端） |
-| CSRF | 严格 SameSite + JWT Bearer |
-| SSRF | 导入器 fetch 前校验目标 IP，禁内网段 |
-| 暴力破解 | `/api/auth/login` 限流 5 次/15 分钟 |
-| Token 泄漏 | JWT 过期 8h + 单设备登录 |
-
-详见 [安全设计](Security)。
-
----
-
-## 性能要点
-
-### 并发 IO
-
-```typescript
-// ❌ 串行 await
-const post = await db.getPost(slug);
-const comments = await db.getComments(post.id);
-
-// ✅ Promise.all
-const [post, related] = await Promise.all([
-  db.getPost(slug),
-  db.getRelatedPosts(slug),
-]);
-```
-
-### 边缘缓存
-
-公开 GET 默认注入：
-
-```
-Cache-Control: public, max-age=15, s-maxage=60, stale-while-revalidate=30
-```
-
-### 禁用 Node 模块
-
-Workers 不支持 `fs/path/crypto`，必须用 Web API：
-
-```typescript
-// ❌ const crypto = require('crypto');
-// ✅
-const buf = new TextEncoder().encode(input);
-const hash = await crypto.subtle.digest('SHA-256', buf);
-```
+- 后端测试位于 `server/src/**/*.test.ts` 与 `server/test/**/*.test.ts`，通过根 `vitest.config.mts` 统一执行（`npm test`）。
+- 临时 SQLite/libsql 目录清理统一复用 `server/test/test-utils.ts` 的 `removeTempDir`（兼容 Windows EBUSY 文件句柄释放延迟）。
+- Bug 修复、安全修复与核心逻辑改动必须附带回归测试。
 
 ---
 
 ## 延伸阅读
 
-- [API 参考](API-Reference) — 全部端点签名
-- [存储适配器](Storage-Adapters) — Drizzle 多后端切换
-- [安全设计](Security) — 14 项安全加固清单
-- [架构概览](Architecture#关键设计决策) — 整体设计原则
+- [API 参考](API-Reference) · [存储适配器](Storage-Adapters) · [安全设计](Security)
